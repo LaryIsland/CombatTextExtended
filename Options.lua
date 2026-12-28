@@ -1,7 +1,7 @@
 local addonName, ns = ...
 local L = ns.L
 
--- Options > AddOns > Combat Text Extended (design document 4.2), built with Blizzard's own Settings API so it looks
+-- Options > AddOns > Combat Text Extended (design document 4.2), built from Blizzard's own settings rows so it looks
 -- and works like the game's own pages: everything that isn't an area's (areas are set up in Edit Mode, event types in
 -- the Event Types popup), the game's own combat text switches (4.3), cooldowns and Outgoing Text. Its Profiles subpage
 -- is built by Profiles.lua, with the helpers here (ns.OptionsKit).
@@ -20,12 +20,47 @@ local VARIABLE_PREFIX = "COMBATTEXTEXTENDED_"
 local POPUP_PREFIX = "COMBATTEXTEXTENDED_"
 local GAME_FCT = "enableFloatingCombatText"
 
-local category, profilesCategory
+local optionsPage, profilesPage
 
--- Whether the game's options are showing one of CTX's pages.
-local function OnOwnPage()
-	local current = SettingsPanel and SettingsPanel.GetCurrentCategory and SettingsPanel:GetCurrentCategory()
-	return current ~= nil and (current == category or current == profilesCategory)
+-- Pages ---------------------------------------------------------------------------------------------------------------
+-- Canvas pages, each holding a settings list of its own. Not list pages: the panel's search reads every list page's
+-- rows, and reading an addon's taints the rest of it, so the game refuses its own Social page's Discord button
+-- (ADDON_ACTION_FORBIDDEN) and names the addon. The search leaves canvas pages out.
+
+local pages = {}
+
+-- A page, under `parent` if given: its category, and the layout its rows are added to.
+local function NewPage(title, parent)
+	local canvas = CreateFrame("Frame")
+	canvas:Hide()
+	local page = { canvas = canvas, layout = CreateVerticalLayout() }
+	if parent then
+		page.category = Settings.RegisterCanvasLayoutSubcategory(parent.category, canvas, title)
+	else
+		page.category = Settings.RegisterCanvasLayoutCategory(canvas, title)
+	end
+	canvas:SetScript("OnShow", function()
+		if not page.list then
+			page.list = CreateFrame("Frame", nil, canvas, "SettingsListTemplate")
+			page.list:SetAllPoints()
+			page.list.Header.Title:SetText(title)
+			page.list.Header.DefaultsButton:Hide() -- Reset Profile, which asks first, is on Profiles
+		end
+		page.list:Display(page.layout:GetInitializers())
+	end)
+	-- Rows left on a hidden page would still follow their settings, and checkboxes click when theirs changes.
+	canvas:SetScript("OnHide", function()
+		page.list.ScrollBox:RemoveDataProvider()
+	end)
+	pages[#pages + 1] = page
+	return page
+end
+
+-- The page of CTX's that's on screen, if any.
+local function ShownPage()
+	for _, page in ipairs(pages) do
+		if page.canvas:IsVisible() then return page end
+	end
 end
 
 local registered = {}                   -- every setting on CTX's pages, told to read again together
@@ -50,26 +85,25 @@ local function RefreshNow()
 			ns.SafeCall("Options refresh", setting.NotifyUpdate, setting)
 		end
 	end
-	-- Only CTX's own pages: the game's rows are left to the game.
-	local list = SettingsPanel and SettingsPanel:IsShown() and OnOwnPage() and SettingsPanel:GetSettingsList()
-	if list and list.ScrollBox then
-		list.ScrollBox:ForEachFrame(function(frame)
+	local page = ShownPage()
+	if page then
+		page.list.ScrollBox:ForEachFrame(function(frame)
 			if frame.EvaluateState then ns.SafeCall("Options refresh", frame.EvaluateState, frame) end
 		end)
 	end
 end
 
 local function RefreshSoon()
-	if refreshQueued or not category then return end
+	if refreshQueued or not optionsPage then return end
 	refreshQueued = true
 	C_Timer.After(0, RefreshNow)
 end
 
 -- Settings ------------------------------------------------------------------------------------------------------------
 
-local function Register(where, variable, varType, name, default, get, set)
+local function Register(page, variable, varType, name, default, get, set)
 	local setting
-	setting = Settings.RegisterProxySetting(where, VARIABLE_PREFIX .. variable, varType, name, default, get,
+	setting = Settings.RegisterProxySetting(page.category, VARIABLE_PREFIX .. variable, varType, name, default, get,
 		function(value)
 			shown[setting] = value -- the control now shows what was picked, whether or not it's kept
 			set(value)
@@ -86,7 +120,7 @@ end
 
 -- A setting for one field of the profile. toControl/fromControl turn a saved value into the control's type and back
 -- (the Settings API wants one type per setting, so a font of false is "" in its dropdown).
-local function ProfileSetting(where, field, varType, name, toControl, fromControl)
+local function ProfileSetting(page, field, varType, name, toControl, fromControl)
 	local default = Default(field)
 	if toControl then default = toControl(default) end
 	local function Get()
@@ -103,7 +137,7 @@ local function ProfileSetting(where, field, varType, name, toControl, fromContro
 		ns.profile[field] = value
 		ns.Changed(field)
 	end
-	return Register(where, field, varType, name, default, Get, Set)
+	return Register(page, field, varType, name, default, Get, Set)
 end
 
 -- What a dropdown shows instead of its selected choice. The game sets it again (nil for none) each time it draws a
@@ -121,12 +155,11 @@ local COLUMN = {
 	DROPDOWN_Y = 3,            -- the game's dropdown control sits 3 up
 	DROPDOWN_WIDTH = 200,
 	BUTTON_WIDTH = 160,
-	GAME_DROPDOWN_WIDTH = 220, -- as the game makes them (SettingsDropdownControlMixin, SettingsButtonControlMixin)
-	GAME_BUTTON_WIDTH = 200,
+	GAME_BUTTON_WIDTH = 200,   -- as the game makes them (SettingsButtonControlMixin)
 }
 
--- Changes a row after the game draws it, and puts it back as the game made it when the list lets the frame go: row
--- frames are the game's, and are used next for other rows (the game's own pages' too).
+-- Changes a row after the game draws it. The list uses a row's frame for others of its kind once it lets it go, so
+-- `restore` puts back what those don't set themselves.
 local function OnRow(initializer, change, restore)
 	local baseInit, baseReset = initializer.InitFrame, initializer.Resetter
 	if type(baseInit) ~= "function" then return end
@@ -136,15 +169,22 @@ local function OnRow(initializer, change, restore)
 	end
 	initializer.Resetter = function(self, frame)
 		if type(baseReset) == "function" then baseReset(self, frame) end
-		restore(frame)
+		if restore then restore(frame) end
 	end
 end
 
--- A dropdown row in the column, with no arrows (the game's own switch, read each time it draws the row). The game
--- sizes and anchors the dropdown only when it makes the frame, so both are put back when the row is let go.
-local function InColumn(initializer)
-	local data = rawget(initializer, "data")
-	if type(data) == "table" then data.forceSteppersHidden = true end
+local function Checkbox(page, setting, tooltip)
+	return page.layout:AddInitializer(Settings.CreateCheckboxInitializer(setting, nil, tooltip))
+end
+
+local function Slider(page, setting, options, tooltip)
+	return page.layout:AddInitializer(Settings.CreateSliderInitializer(setting, options, tooltip))
+end
+
+-- In the column, with no arrows: the game reads forceSteppersHidden each time it draws the row.
+local function Dropdown(page, setting, options, tooltip)
+	local initializer = Settings.CreateDropdownInitializer(setting, options, tooltip)
+	initializer.data.forceSteppersHidden = true
 	OnRow(initializer, function(frame)
 		local dropdown = frame.Control and frame.Control.Dropdown
 		if not dropdown then return end
@@ -152,17 +192,19 @@ local function InColumn(initializer)
 		dropdown:ClearAllPoints()
 		dropdown:SetPoint("LEFT", frame, "CENTER", COLUMN.LEFT, COLUMN.DROPDOWN_Y)
 	end, function(frame)
+		-- The game closes a menu a frame after its row is gone, and errors as the row has no data by then.
 		local dropdown = frame.Control and frame.Control.Dropdown
-		if not dropdown then return end
-		dropdown:SetWidth(COLUMN.GAME_DROPDOWN_WIDTH)
-		dropdown:ClearAllPoints()
-		dropdown:SetPoint("CENTER", frame.Control)
+		if dropdown and dropdown:IsMenuOpen() then dropdown:CloseMenu() end
 	end)
-	return initializer
+	return page.layout:AddInitializer(initializer)
 end
 
-local function Dropdown(where, setting, options, tooltip)
-	return InColumn(Settings.CreateDropdown(where, setting, options, tooltip))
+-- Indents a row under another, usable while `usable` says so. The game indents one whose parent is on the page its
+-- panel shows, and looks for that among a list page's rows, which a canvas page doesn't have.
+local function Under(parent, usable, initializer)
+	initializer:SetParentInitializer(parent, usable)
+	initializer.IsParentInitializerInLayout = function() return true end
+	return initializer
 end
 
 local function Choices(list)
@@ -175,14 +217,14 @@ local function Choices(list)
 	end
 end
 
-local function Header(layout, name, tooltip)
-	layout:AddInitializer(CreateSettingsListSectionHeaderInitializer(name, tooltip))
+local function Header(page, name, tooltip)
+	page.layout:AddInitializer(CreateSettingsListSectionHeaderInitializer(name, tooltip))
 end
 
 -- A header with text under it. The game has no row for that, so it's one of its headers made as tall as the text needs,
 -- which leaves the gap there is between two options.
 local NOTE_TOP, NOTE_WIDTH, NOTE_GAP = 39, 609, 7 -- a row is 636 wide, and its title 7 in and 16 down
-local function NotedHeader(layout, name, note)
+local function NotedHeader(page, name, note)
 	local text = CreateFrame("Frame", nil, UIParent):CreateFontString(nil, "OVERLAY", "GameFontHighlight")
 	text:Hide()
 	text:SetWidth(NOTE_WIDTH)
@@ -198,22 +240,20 @@ local function NotedHeader(layout, name, note)
 	end, function(frame)
 		if text:GetParent() == frame then text:Hide() end -- the row may be on another frame already
 	end)
-	layout:AddInitializer(initializer)
+	page.layout:AddInitializer(initializer)
 end
 
 -- A button row. With a name it reads like the other rows, label on the left; with "" it has no label of its own and
 -- lines up with the other labels, as Blizzard's Open Edit Mode button on its Cooldown Manager options (those get no
 -- tooltip, which would start with the empty name).
-local function Button(layout, name, text, click, tooltip)
-	local initializer = CreateSettingsButtonInitializer(name, text, click, tooltip, true)
-	layout:AddInitializer(initializer)
-	return initializer
+local function Button(page, name, text, click, tooltip)
+	return page.layout:AddInitializer(CreateSettingsButtonInitializer(name, text, click, tooltip, false))
 end
 
 -- A button row with its button in the column, labelled or not. The game's Init anchors the button's LEFT again, which
 -- replaces this, so only its width is put back.
-local function ColumnButton(layout, name, text, click, tooltip)
-	local initializer = Button(layout, name, text, click, tooltip)
+local function ColumnButton(page, name, text, click, tooltip)
+	local initializer = Button(page, name, text, click, tooltip)
 	OnRow(initializer, function(frame)
 		if not frame.Button then return end
 		frame.Button:SetWidth(COLUMN.BUTTON_WIDTH)
@@ -236,6 +276,7 @@ end
 -- What Profiles.lua (loaded after this file) builds its page with: the same settings, rows and refresh as this page's.
 ns.OptionsKit = {
 	POPUP_PREFIX = POPUP_PREFIX,
+	NewPage = NewPage,
 	Register = Register,
 	SelectionText = SelectionText,
 	Dropdown = Dropdown,
@@ -344,14 +385,14 @@ end
 ns.OptionsKit.SetGameSetting = SetGameSetting
 
 local function GameCheckbox(cvar, label, tooltip)
-	local setting = Register(category, "GAME_" .. cvar, Settings.VarType.Boolean, label, Settings.CannotDefault,
+	local setting = Register(optionsPage, "GAME_" .. cvar, Settings.VarType.Boolean, label, Settings.CannotDefault,
 		function() return C_CVar.GetCVarBool(cvar) == true end,
 		function(value) SetGameSetting(cvar, label, value) end)
-	return Settings.CreateCheckbox(category, setting, tooltip)
+	return Checkbox(optionsPage, setting, tooltip)
 end
 
 -- Text on Me: one dropdown of checkboxes, its value a mask of the switches (as the game's).
-local function TextOnMe(parent, modifiable)
+local function TextOnMe(parent, usable)
 	local function Get()
 		local mask = 0
 		for index, entry in ipairs(TEXT_ON_ME) do
@@ -374,19 +415,19 @@ local function TextOnMe(parent, modifiable)
 		return container:GetData()
 	end
 	local label = GlobalText("FLOATING_COMBAT_TEXT_ON_ME_DROPDOWN_LABEL", L.OPT_TEXT_ON_ME)
-	local setting = Register(category, "GAME_TEXT_ON_ME", Settings.VarType.Number, "", Settings.CannotDefault, Get, Set)
-	local initializer = InColumn(Settings.CreateDropdown(category, setting, MenuOptions))
-	initializer:SetParentInitializer(parent, modifiable)
+	local setting = Register(optionsPage, "GAME_TEXT_ON_ME", Settings.VarType.Number, "", Settings.CannotDefault, Get,
+		Set)
+	local initializer = Under(parent, usable, Dropdown(optionsPage, setting, MenuOptions))
 	SelectionText(initializer, function() return label end)
 	initializer.noTooltip = true
 	return initializer
 end
 
 -- Text on Target: the game's own menu, built the same way (checkboxes, and On/Off choices under a title).
-local function TextOnTarget(parent, modifiable)
-	local setting = Register(category, "GAME_TEXT_ON_TARGET", Settings.VarType.Number, "", Settings.CannotDefault,
+local function TextOnTarget(parent, usable)
+	local setting = Register(optionsPage, "GAME_TEXT_ON_TARGET", Settings.VarType.Number, "", Settings.CannotDefault,
 		function() return 0 end, function() end)
-	local initializer = InColumn(Settings.CreateDropdown(category, setting, function() return {} end))
+	local initializer = Under(parent, usable, Dropdown(optionsPage, setting, function() return {} end))
 	initializer.customMenuGenerator = function(_, root)
 		local function IsRadioSelected(data) return C_CVar.GetCVarBool(data.cvar) == data.value end
 		local function SetRadioSelected(data)
@@ -425,7 +466,6 @@ local function TextOnTarget(parent, modifiable)
 		OnOff("SHOW_OTHER_TARGET_EFFECTS", "floatingCombatTextSpellMechanicsOther_v2")
 	end
 	local label = GlobalText("FLOATING_COMBAT_TEXT_ON_TARGET_DROPDOWN_LABEL", L.OPT_TEXT_ON_TARGET)
-	initializer:SetParentInitializer(parent, modifiable)
 	SelectionText(initializer, function() return label end)
 	initializer.noTooltip = true
 	return initializer
@@ -445,7 +485,7 @@ local function CooldownSetting(field, varType, name)
 		ns.profile.cooldowns[field] = value
 		ns.Changed("cooldowns")
 	end
-	return Register(category, "COOLDOWNS_" .. field, varType, name, defaults and defaults[field], Get, Set)
+	return Register(optionsPage, "COOLDOWNS_" .. field, varType, name, defaults and defaults[field], Get, Set)
 end
 
 -- "Only the Cooldown Manager's" needs the game's Cooldown Manager on; without it every spell is followed.
@@ -663,8 +703,8 @@ local function ZoomLabel(value)
 	return L.OPT_ICON_ZOOM_VALUE:format(value)
 end
 
--- The example icon: a texture on the Zoom row, after the value at a fixed place. The row's frame is the game's and is
--- used for other sliders too, so the icon is hidden when the row is released.
+-- The example icon: a texture on the Zoom row, after the value at a fixed place. The row's frame is used for other
+-- sliders too, so the icon is hidden when the row is released.
 local function AddExample(initializer)
 	local baseInit = initializer.InitFrame
 	if type(baseInit) ~= "function" then return end
@@ -719,50 +759,44 @@ local function OutgoingCheckbox()
 		if not ns.OutgoingOn() or ns.Outgoing.Ready() then return tip end
 		return tip .. "\n\n" .. (ns.Outgoing.Paused() and L.OPT_OUTGOING_PAUSED or L.OPT_OUTGOING_WAITING)
 	end
-	local setting = Register(category, "OUTGOING_TEXT", Settings.VarType.Boolean, L.OPT_OUTGOING, false,
+	local setting = Register(optionsPage, "OUTGOING_TEXT", Settings.VarType.Boolean, L.OPT_OUTGOING, false,
 		ns.OutgoingOn, Set)
-	return Settings.CreateCheckbox(category, setting, Tooltip)
+	return Checkbox(optionsPage, setting, Tooltip)
 end
 
 local function BuildRoot()
-	local layout
-	category, layout = Settings.RegisterVerticalLayoutCategory(TITLE)
+	local page = NewPage(TITLE)
+	optionsPage = page
 
 	-- At the top: on or off, and where everything else is set up (areas, and from their dialogs the event types and
 	-- triggers), as Blizzard's own Cooldown Manager page opens Edit Mode.
-	local enabled = Settings.CreateCheckbox(category,
-		ProfileSetting(category, "enabled", Settings.VarType.Boolean, L.OPT_ENABLED))
-	Button(layout, "", L.OPT_OPEN_EDIT_MODE, OpenEditMode, L.OPT_OPEN_EDIT_MODE_TIP)
+	Checkbox(page, ProfileSetting(page, "enabled", Settings.VarType.Boolean, L.OPT_ENABLED))
+	Button(page, "", L.OPT_OPEN_EDIT_MODE, OpenEditMode, L.OPT_OPEN_EDIT_MODE_TIP)
 
 	-- Style (design document 4.2): how the text looks everywhere.
-	Header(layout, L.OPT_HEADER_STYLE)
+	Header(page, L.OPT_HEADER_STYLE)
 	local function FontToControl(value) return type(value) == "string" and value or "" end
 	local function FontFromControl(value) return value ~= "" and value or false end
-	Dropdown(category,
-		ProfileSetting(category, "font", Settings.VarType.String, L.OPT_FONT, FontToControl, FontFromControl),
+	Dropdown(page, ProfileSetting(page, "font", Settings.VarType.String, L.OPT_FONT, FontToControl, FontFromControl),
 		Choices(FontChoices), L.OPT_FONT_TIP)
-	Dropdown(category, ProfileSetting(category, "outline", Settings.VarType.String, L.OPT_OUTLINE),
+	Dropdown(page, ProfileSetting(page, "outline", Settings.VarType.String, L.OPT_OUTLINE),
 		Choices(OutlineChoices), L.OPT_OUTLINE_TIP)
-	Settings.CreateCheckbox(category, ProfileSetting(category, "shadow", Settings.VarType.Boolean, L.OPT_SHADOW),
-		L.OPT_SHADOW_TIP)
-	Dropdown(category, ProfileSetting(category, "numbers", Settings.VarType.String, L.OPT_NUMBERS),
+	Checkbox(page, ProfileSetting(page, "shadow", Settings.VarType.Boolean, L.OPT_SHADOW), L.OPT_SHADOW_TIP)
+	Dropdown(page, ProfileSetting(page, "numbers", Settings.VarType.String, L.OPT_NUMBERS),
 		Choices(NumberChoices), L.OPT_NUMBERS_TIP)
-	Settings.CreateCheckbox(category,
-		ProfileSetting(category, "noBrackets", Settings.VarType.Boolean, L.OPT_NO_BRACKETS), L.OPT_NO_BRACKETS_TIP)
-	Settings.CreateCheckbox(category,
-		ProfileSetting(category, "alignIcons", Settings.VarType.Boolean, L.OPT_ALIGN_ICONS), L.OPT_ALIGN_ICONS_TIP)
+	Checkbox(page, ProfileSetting(page, "noBrackets", Settings.VarType.Boolean, L.OPT_NO_BRACKETS),
+		L.OPT_NO_BRACKETS_TIP)
+	Checkbox(page, ProfileSetting(page, "alignIcons", Settings.VarType.Boolean, L.OPT_ALIGN_ICONS),
+		L.OPT_ALIGN_ICONS_TIP)
 	local zoomOptions = Settings.CreateSliderOptions(0, 50, 1)
 	zoomOptions:SetLabelFormatter(MinimalSliderWithSteppersMixin.Label.Right, ZoomLabel)
-	local zoom = Settings.CreateSlider(category,
-		ProfileSetting(category, "iconZoom", Settings.VarType.Number, L.OPT_ICON_ZOOM), zoomOptions)
-	AddExample(zoom)
-	Settings.CreateCheckbox(category, ProfileSetting(category, "sounds", Settings.VarType.Boolean, L.OPT_SOUNDS),
-		L.OPT_SOUNDS_TIP)
+	AddExample(Slider(page, ProfileSetting(page, "iconZoom", Settings.VarType.Number, L.OPT_ICON_ZOOM), zoomOptions))
+	Checkbox(page, ProfileSetting(page, "sounds", Settings.VarType.Boolean, L.OPT_SOUNDS), L.OPT_SOUNDS_TIP)
 
 	-- Blizzard Settings: the game's own rows, as its Combat options build them (CombatOverrides.lua
 	-- CreateFloatingCombatTextSetting), read and set as the game's (4.3): Scrolling Combat Text for Self, then its
 	-- Text on Me and Text on Target dropdowns under it. Its float mode isn't here: CTX's areas set where text goes.
-	Header(layout, L.OPT_HEADER_BLIZZARD)
+	Header(page, L.OPT_HEADER_BLIZZARD)
 	local fctLabel = GlobalText("SHOW_COMBAT_TEXT_TEXT", L.OPT_GAME_FCT)
 	local fct = GameCheckbox(GAME_FCT, fctLabel,
 		GameSettingTooltip("OPTION_TOOLTIP_SHOW_COMBAT_TEXT"))
@@ -771,36 +805,38 @@ local function BuildRoot()
 	TextOnTarget(fct, GameTextOn)
 
 	-- Cooldowns (design document 4.4).
-	Header(layout, L.OPT_HEADER_COOLDOWNS)
+	Header(page, L.OPT_HEADER_COOLDOWNS)
 	local sliderOptions = Settings.CreateSliderOptions(0, 60, 1)
 	sliderOptions:SetLabelFormatter(MinimalSliderWithSteppersMixin.Label.Right, function(value)
 		return L.OPT_SECONDS:format(value)
 	end)
-	Settings.CreateSlider(category,
-		CooldownSetting("minLength", Settings.VarType.Number, L.OPT_COOLDOWN_MIN), sliderOptions, L.OPT_COOLDOWN_MIN_TIP)
-	local cdmOnly = Settings.CreateCheckbox(category,
-		CooldownSetting("cdmOnly", Settings.VarType.Boolean, L.OPT_COOLDOWN_CDM_ONLY), L.OPT_COOLDOWN_CDM_ONLY_TIP)
+	Slider(page, CooldownSetting("minLength", Settings.VarType.Number, L.OPT_COOLDOWN_MIN), sliderOptions,
+		L.OPT_COOLDOWN_MIN_TIP)
+	local cdmOnly = Checkbox(page, CooldownSetting("cdmOnly", Settings.VarType.Boolean, L.OPT_COOLDOWN_CDM_ONLY),
+		L.OPT_COOLDOWN_CDM_ONLY_TIP)
 	cdmOnly:AddModifyPredicate(CooldownManagerOn)
 	cdmOnly:AddEvaluateStateCVar("cooldownViewerEnabled")
-	ColumnButton(layout, L.OPT_COOLDOWN_IGNORE, L.OPT_COOLDOWN_IGNORE_BUTTON, OpenIgnoreWindow, L.OPT_COOLDOWN_IGNORE_TIP)
+	ColumnButton(page, L.OPT_COOLDOWN_IGNORE, L.OPT_COOLDOWN_IGNORE_BUTTON, OpenIgnoreWindow, L.OPT_COOLDOWN_IGNORE_TIP)
 
-	NotedHeader(layout, L.OPT_HEADER_OUTGOING, L.OPT_OUTGOING_NOTE)
+	NotedHeader(page, L.OPT_HEADER_OUTGOING, L.OPT_OUTGOING_NOTE)
 	local outgoing = OutgoingCheckbox()
 	local function Usable() return ns.OutgoingOn() and ns.Digits.FITS end
-	Dropdown(category, ProfileSetting(category, "outgoingFont", Settings.VarType.String, L.OPT_OUTGOING_FONT),
-		Choices(function() return ns.Digits.FACES end), L.OPT_OUTGOING_FONT_TIP):SetParentInitializer(outgoing, Usable)
+	Under(outgoing, Usable, Dropdown(page,
+		ProfileSetting(page, "outgoingFont", Settings.VarType.String, L.OPT_OUTGOING_FONT),
+		Choices(function() return ns.Digits.FACES end), L.OPT_OUTGOING_FONT_TIP))
 	if not ns.Digits.ALWAYS_MORE then
-		Settings.CreateCheckbox(category, ProfileSetting(category, "secondAmounts", Settings.VarType.Boolean,
-			L.OPT_SECOND_AMOUNTS), L.OPT_SECOND_AMOUNTS_TIP):SetParentInitializer(outgoing, Usable)
+		Under(outgoing, Usable, Checkbox(page,
+			ProfileSetting(page, "secondAmounts", Settings.VarType.Boolean, L.OPT_SECOND_AMOUNTS),
+			L.OPT_SECOND_AMOUNTS_TIP))
 	end
 end
 
 -- Opening -------------------------------------------------------------------------------------------------------------
 
 function Options.Open(subpage)
-	if not category or RefuseInCombat() then return false end
-	local target = subpage == "profiles" and profilesCategory or category
-	Settings.OpenToCategory(target:GetID())
+	if not optionsPage or RefuseInCombat() then return false end
+	local page = subpage == "profiles" and profilesPage or optionsPage
+	Settings.OpenToCategory(page.category:GetID())
 	return true
 end
 
@@ -812,49 +848,16 @@ local function HideBareTooltips()
 	if not (SettingsTooltip and SettingsTooltip.NumLines) then return end
 	hooksecurefunc(SettingsTooltip, "Show", function(tooltip)
 		local lines = tooltip:NumLines()
-		if type(lines) == "number" and lines <= 1 and OnOwnPage() then tooltip:Hide() end
-	end)
-end
-
--- No Defaults button on CTX's pages: Reset Profile, which asks first, is on Profiles. The game has no switch for it per
--- page; it only hides the button while searching, and shows it again when the search is cleared, right after displaying
--- the page again (SettingsPanelMixin:OnSearchTextChanged). So the button is hidden whenever one of CTX's pages is
--- displayed, kept hidden if the game shows it again there, and shown again on the next page only if CTX hid it.
-local function HideDefaultsButton()
-	local panel = SettingsPanel
-	local list = panel and panel.GetSettingsList and panel:GetSettingsList()
-	local button = list and list.Header and list.Header.DefaultsButton
-	if not (button and button.HookScript and type(panel.DisplayCategory) == "function") then return end
-	local onOwnPage, hiddenByCTX = false, false
-	hooksecurefunc(panel, "DisplayCategory", function(_, shown)
-		onOwnPage = shown ~= nil and (shown == category or shown == profilesCategory)
-		if onOwnPage then
-			if button:IsShown() then
-				button:Hide()
-				hiddenByCTX = true
-			end
-		elseif hiddenByCTX then
-			hiddenByCTX = false
-			-- Not while searching: the game keeps it hidden then.
-			local search = panel.SearchBox
-			if not (search and search.HasText and search:HasText()) then button:Show() end
-		end
-	end)
-	button:HookScript("OnShow", function(self)
-		if onOwnPage then
-			self:Hide()
-			hiddenByCTX = true
-		end
+		if type(lines) == "number" and lines <= 1 and ShownPage() then tooltip:Hide() end
 	end)
 end
 
 ns.Listen("DB_READY", function()
-	if category then return end
+	if optionsPage then return end
 	BuildRoot()
-	profilesCategory = ns.Profiles and ns.Profiles.Build(category)
-	Settings.RegisterAddOnCategory(category)
+	profilesPage = ns.Profiles and ns.Profiles.Build(optionsPage)
+	Settings.RegisterAddOnCategory(optionsPage.category)
 	HideBareTooltips()
-	HideDefaultsButton()
 end)
 
 -- A profile change (nil) changes everything; CTX's own changes from this page are already shown.

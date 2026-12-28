@@ -2,9 +2,9 @@ local addonName, ns = ...
 local L = ns.L
 
 -- Options > AddOns > Combat Text Extended > Profiles (design document 4.2): AceDB profiles, Import/Export (the profile
--- as text, and MSBT's profiles), and the presets, each copied into a new profile. A list page of the game's Settings
--- controls, built with Options.lua's helpers (ns.OptionsKit) so it looks and refreshes as the options page does.
---   ns.Profiles.Build(parent)   registers the page under the options page's category; returns its category
+-- as text, and MSBT's profiles), and the presets, each copied into a new profile. Built with Options.lua's helpers
+-- (ns.OptionsKit) so it looks and refreshes as the options page does.
+--   ns.Profiles.Build(parent)   registers the page under the options page; returns it
 
 ns.Profiles = {}
 local Profiles = ns.Profiles
@@ -390,24 +390,23 @@ end
 
 -- A dropdown that picks a profile to act on (copy from, delete): it always reads as a prompt, and picking one asks to
 -- confirm.
-local function PickerDropdown(where, variable, name, tooltip, popup)
-	local setting = Register(where, variable, Settings.VarType.String, name, Settings.CannotDefault,
+local function PickerDropdown(page, variable, name, tooltip, popup)
+	local setting = Register(page, variable, Settings.VarType.String, name, Settings.CannotDefault,
 		function() return "" end,
 		function(value)
 			if value == "" or RefuseInCombat() then return end
 			StaticPopup_Show(popup, value, ns.db and ns.db:GetCurrentProfile() or "", value)
 		end)
-	local initializer = Dropdown(where, setting, Choices(ProfileChoices(true)), tooltip)
+	local initializer = Dropdown(page, setting, Choices(ProfileChoices(true)), tooltip)
 	SelectionText(initializer, function() return L.PROFILE_CHOOSE end)
 	initializer:AddModifyPredicate(HasOtherProfiles)
 	return initializer
 end
 
--- The page, under CTX's options page (`parent`). Returns its category.
 function Profiles.Build(parent)
-	local profilesCategory, layout = Settings.RegisterVerticalLayoutSubcategory(parent, L.PROFILE_PAGE)
+	local page = Kit.NewPage(L.PROFILE_PAGE, parent)
 
-	local active = Register(profilesCategory, "PROFILE_ACTIVE", Settings.VarType.String, L.PROFILE_ACTIVE,
+	local active = Register(page, "PROFILE_ACTIVE", Settings.VarType.String, L.PROFILE_ACTIVE,
 		Settings.CannotDefault,
 		function() return ns.db and ns.db:GetCurrentProfile() or "" end,
 		function(value)
@@ -417,10 +416,10 @@ function Profiles.Build(parent)
 			end
 			ns.db:SetProfile(value)
 		end)
-	Dropdown(profilesCategory, active, Choices(ProfileChoices(false)))
+	Dropdown(page, active, Choices(ProfileChoices(false)))
 
 	-- The default for new characters may name a profile that doesn't exist yet (AceDB makes it on first use).
-	local defaultSetting = Register(profilesCategory, "PROFILE_DEFAULT", Settings.VarType.String, L.PROFILE_DEFAULT,
+	local defaultSetting = Register(page, "PROFILE_DEFAULT", Settings.VarType.String, L.PROFILE_DEFAULT,
 		Settings.CannotDefault,
 		function() return ns.global and ns.global.defaultProfile or "Default" end,
 		function(value)
@@ -430,37 +429,36 @@ function Profiles.Build(parent)
 			end
 			ns.global.defaultProfile = value
 		end)
-	Dropdown(profilesCategory, defaultSetting, Choices(function()
+	Dropdown(page, defaultSetting, Choices(function()
 		return ProfileChoices(false, ns.global and ns.global.defaultProfile or "Default")()
 	end))
 
-	ColumnButton(layout, "", L.PROFILE_NEW, function()
+	ColumnButton(page, "", L.PROFILE_NEW, function()
 		if RefuseInCombat() then return end
 		StaticPopup_Show(POPUP_PREFIX .. "PROFILE_NEW")
 	end)
-	PickerDropdown(profilesCategory, "PROFILE_COPY", L.PROFILE_COPY, nil, POPUP_PREFIX .. "PROFILE_COPY")
-	PickerDropdown(profilesCategory, "PROFILE_DELETE", L.PROFILE_DELETE, nil,
-		POPUP_PREFIX .. "PROFILE_DELETE")
-	ColumnButton(layout, "", L.PROFILE_RESET, function()
+	PickerDropdown(page, "PROFILE_COPY", L.PROFILE_COPY, nil, POPUP_PREFIX .. "PROFILE_COPY")
+	PickerDropdown(page, "PROFILE_DELETE", L.PROFILE_DELETE, nil, POPUP_PREFIX .. "PROFILE_DELETE")
+	ColumnButton(page, "", L.PROFILE_RESET, function()
 		if RefuseInCombat() or not ns.db then return end
 		StaticPopup_Show(POPUP_PREFIX .. "PROFILE_RESET", ns.db:GetCurrentProfile())
 	end)
 
 	-- Import/Export: a profile from text and back, and MSBT's profiles. Each row says what it does; the buttons are short.
-	Header(layout, L.PROFILE_HEADER_IMPORT_EXPORT)
-	ColumnButton(layout, L.PROFILE_IMPORT, L.PROFILE_IMPORT_BUTTON, function()
+	Header(page, L.PROFILE_HEADER_IMPORT_EXPORT)
+	ColumnButton(page, L.PROFILE_IMPORT, L.PROFILE_IMPORT_BUTTON, function()
 		if RefuseInCombat() then return end
 		StaticPopup_Show(POPUP_PREFIX .. "PROFILE_IMPORT")
 	end)
-	ColumnButton(layout, L.PROFILE_EXPORT, L.PROFILE_EXPORT_BUTTON, ExportProfile)
-	ColumnButton(layout, L.PROFILE_MSBT, L.PROFILE_MSBT_IMPORT, ImportMSBT, L.PROFILE_MSBT_TIP)
+	ColumnButton(page, L.PROFILE_EXPORT, L.PROFILE_EXPORT_BUTTON, ExportProfile)
+	ColumnButton(page, L.PROFILE_MSBT, L.PROFILE_MSBT_IMPORT, ImportMSBT, L.PROFILE_MSBT_TIP)
 
 	-- Presets (design document 1.1, 4.1): each is copied into a new profile, named first.
-	Header(layout, L.OPT_HEADER_PRESETS, L.OPT_HEADER_PRESETS_TIP)
+	Header(page, L.OPT_HEADER_PRESETS, L.OPT_HEADER_PRESETS_TIP)
 	for _, preset in ipairs(ns.PRESETS) do
-		ColumnButton(layout, preset.label, L.OPT_PRESET_COPY, function() PresetPopup(preset) end, preset.description)
+		ColumnButton(page, preset.label, L.OPT_PRESET_COPY, function() PresetPopup(preset) end, preset.description)
 	end
-	return profilesCategory
+	return page
 end
 
 -- Popups --------------------------------------------------------------------------------------------------------------
