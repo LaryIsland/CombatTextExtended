@@ -16,6 +16,8 @@ local addonName, ns = ...
 --   /ctx probe start   start recording afresh
 --   /ctx probe stop
 --   /ctx probe show
+--   /ctx probe outgoing ...   the outgoing hits probe (OutgoingProbe.lua)
+--   /ctx probe languages      the digits fonts with every language's lines (LanguageProbe.lua)
 
 ns.Probe = {}
 local Probe = ns.Probe
@@ -129,17 +131,10 @@ end
 
 -- Whether the game's own switch for this Blizzard type is off now (nil when it has none).
 local function SwitchOff(feedType)
-	local feed = ns.FEED and ns.FEED[feedType]
-	local def = feed and ns.TYPE and ns.TYPE[feed.type]
-	if not def then return nil end
-	if def.gameSetting then return not ns.GameSetting(def.gameSetting) end
-	if def.gameSettings then
-		for _, cvar in ipairs(def.gameSettings) do
-			if ns.GameSetting(cvar) then return false end
-		end
-		return true
-	end
-	return nil
+	local feed = ns.FEED[feedType]
+	local def = feed and ns.TYPE[feed.type]
+	if not (def and ns.GameSettingsOf(def)) then return nil end
+	return not ns.GameShows(def)
 end
 
 local OPS = {
@@ -723,14 +718,22 @@ local function Report()
 	return table.concat(lines, "\n")
 end
 
+-- For OutgoingProbe.lua.
+Probe.Kind, Probe.Context, Probe.SpellName = Kind, Context, SpellName
+Probe.Counts, Probe.ShowCopyBox = Counts, ShowCopyBox
+
 -- Commands ------------------------------------------------------------------------------------------------------------
 
-local USAGE = "/ctx probe start | stop | show"
+local USAGE = "/ctx probe start | stop | show | outgoing | languages"
 
 function Probe.Run(args)
 	local action = args and args[2] and args[2]:lower()
 	if not ns.global then return end
-	if action == "start" then
+	if action == "outgoing" then
+		ns.OutgoingProbe.Run(args[3] and args[3]:lower())
+	elseif action == "languages" then
+		ns.LanguageProbe.Toggle()
+	elseif action == "start" then
 		StopRecording()
 		ns.global.probe = { running = true, started = date("%Y-%m-%d %H:%M") }
 		data = ns.global.probe

@@ -3,7 +3,8 @@ local L = ns.L
 
 -- Options > AddOns > Combat Text Extended (design document 4.2), built with Blizzard's own Settings API so it looks
 -- and works like the game's own pages: everything that isn't an area's (areas are set up in Edit Mode, event types in
--- the Event Types popup), the game's own combat text switches (4.3), cooldowns, presets, and a Profiles subpage.
+-- the Event Types popup), the game's own combat text switches (4.3), cooldowns and Outgoing Text. Its Profiles subpage
+-- is built by Profiles.lua, with the helpers here (ns.OptionsKit).
 --
 -- Every control is a proxy setting reading and writing the current profile, so switching profiles only needs the
 -- controls told to read again. The game's own settings are read and set as the game's (they change only when
@@ -17,30 +18,20 @@ local Options = ns.Options
 local TITLE = "Combat Text Extended"
 local VARIABLE_PREFIX = "COMBATTEXTEXTENDED_"
 local POPUP_PREFIX = "COMBATTEXTEXTENDED_"
-local NAME_LETTERS = 32                 -- longest profile name, as Better Personal Resource Display allows
-local EXPORT_PREFIX = "CTX1:"           -- export format version (design document 4.2)
 local GAME_FCT = "enableFloatingCombatText"
 
 local category, profilesCategory
+
+-- Whether the game's options are showing one of CTX's pages.
+local function OnOwnPage()
+	local current = SettingsPanel and SettingsPanel.GetCurrentCategory and SettingsPanel:GetCurrentCategory()
+	return current ~= nil and (current == category or current == profilesCategory)
+end
+
 local registered = {}                   -- every setting on CTX's pages, told to read again together
 local shown = {}                        -- [setting] = the value its control shows
-local popups = {}                       -- every popup's name, hidden when combat starts
 
--- Refusing in combat --------------------------------------------------------------------------------------------------
-
-local function ErrorText(text)
-	if UIErrorsFrame and UIErrorsFrame.AddExternalErrorMessage then
-		UIErrorsFrame:AddExternalErrorMessage(text)
-	else
-		ns.Print(text)
-	end
-end
-
-local function RefuseInCombat()
-	if not ns.InCombat() then return false end
-	ErrorText(ERR_NOT_IN_COMBAT or L.OPT_IN_COMBAT)
-	return true
-end
+local RefuseInCombat = ns.RefuseInCombat
 
 -- Controls read their setting again --------------------------------------------------------------------------------
 -- After a profile change, a refused change or a game setting changed elsewhere. At most once a frame.
@@ -59,7 +50,8 @@ local function RefreshNow()
 			ns.SafeCall("Options refresh", setting.NotifyUpdate, setting)
 		end
 	end
-	local list = SettingsPanel and SettingsPanel:IsShown() and SettingsPanel:GetSettingsList()
+	-- Only CTX's own pages: the game's rows are left to the game.
+	local list = SettingsPanel and SettingsPanel:IsShown() and OnOwnPage() and SettingsPanel:GetSettingsList()
 	if list and list.ScrollBox then
 		list.ScrollBox:ForEachFrame(function(frame)
 			if frame.EvaluateState then ns.SafeCall("Options refresh", frame.EvaluateState, frame) end
@@ -89,7 +81,7 @@ local function Register(where, variable, varType, name, default, get, set)
 end
 
 local function Default(field)
-	return ns.PROFILE_DEFAULTS and ns.PROFILE_DEFAULTS[field]
+	return ns.PROFILE_DEFAULTS[field]
 end
 
 -- A setting for one field of the profile. toControl/fromControl turn a saved value into the control's type and back
@@ -114,26 +106,63 @@ local function ProfileSetting(where, field, varType, name, toControl, fromContro
 	return Register(where, field, varType, name, default, Get, Set)
 end
 
-local function OwnSelectionText() return nil end -- nil: the dropdown shows its selected choice
-
--- The settings list reuses a dropdown frame for the next dropdown shown, and only sets the text function when the new
--- one has one (SettingsDropdownControlMixin:InitDropdown), so every CTX dropdown sets one, and takes it off again when
--- the list lets the frame go (its element resetter calls the initializer's Resetter); otherwise the game's and other
--- addons' dropdowns would show CTX's text.
+-- What a dropdown shows instead of its selected choice. The game sets it again (nil for none) each time it draws a
+-- dropdown row (SettingsDropdownControlMixin:InitDropdown, Forever 1.60.1), so a reused row never keeps another's.
 local function SelectionText(initializer, func)
 	initializer.getSelectionTextFunc = func
-	local reset = initializer.Resetter
+end
+
+-- CTX's pages are laid out as Clean Tooltips' options are: dropdowns with no arrows either side, and dropdowns and
+-- buttons in one column, the one the game's checkboxes and sliders use (the row's centre less 80, just past the end of
+-- its labels at the centre less 85). The game centres a dropdown in a control at the row's centre less 48, with its
+-- arrows either side, puts a labelled button at the centre less 40, and an unlabelled one where labels go.
+local COLUMN = {
+	LEFT = -80,
+	DROPDOWN_Y = 3,            -- the game's dropdown control sits 3 up
+	DROPDOWN_WIDTH = 200,
+	BUTTON_WIDTH = 160,
+	GAME_DROPDOWN_WIDTH = 220, -- as the game makes them (SettingsDropdownControlMixin, SettingsButtonControlMixin)
+	GAME_BUTTON_WIDTH = 200,
+}
+
+-- Changes a row after the game draws it, and puts it back as the game made it when the list lets the frame go: row
+-- frames are the game's, and are used next for other rows (the game's own pages' too).
+local function OnRow(initializer, change, restore)
+	local baseInit, baseReset = initializer.InitFrame, initializer.Resetter
+	if type(baseInit) ~= "function" then return end
+	initializer.InitFrame = function(self, frame)
+		baseInit(self, frame)
+		change(frame)
+	end
 	initializer.Resetter = function(self, frame)
-		if reset then reset(self, frame) end
-		local dropdown = frame and frame.Control and frame.Control.Dropdown
-		if dropdown and dropdown.SetSelectionText then dropdown:SetSelectionText(nil) end
+		if type(baseReset) == "function" then baseReset(self, frame) end
+		restore(frame)
 	end
 end
 
-local function Dropdown(where, setting, options, tooltip)
-	local initializer = Settings.CreateDropdown(where, setting, options, tooltip)
-	SelectionText(initializer, OwnSelectionText)
+-- A dropdown row in the column, with no arrows (the game's own switch, read each time it draws the row). The game
+-- sizes and anchors the dropdown only when it makes the frame, so both are put back when the row is let go.
+local function InColumn(initializer)
+	local data = rawget(initializer, "data")
+	if type(data) == "table" then data.forceSteppersHidden = true end
+	OnRow(initializer, function(frame)
+		local dropdown = frame.Control and frame.Control.Dropdown
+		if not dropdown then return end
+		dropdown:SetWidth(COLUMN.DROPDOWN_WIDTH)
+		dropdown:ClearAllPoints()
+		dropdown:SetPoint("LEFT", frame, "CENTER", COLUMN.LEFT, COLUMN.DROPDOWN_Y)
+	end, function(frame)
+		local dropdown = frame.Control and frame.Control.Dropdown
+		if not dropdown then return end
+		dropdown:SetWidth(COLUMN.GAME_DROPDOWN_WIDTH)
+		dropdown:ClearAllPoints()
+		dropdown:SetPoint("CENTER", frame.Control)
+	end)
 	return initializer
+end
+
+local function Dropdown(where, setting, options, tooltip)
+	return InColumn(Settings.CreateDropdown(where, setting, options, tooltip))
 end
 
 local function Choices(list)
@@ -150,12 +179,49 @@ local function Header(layout, name, tooltip)
 	layout:AddInitializer(CreateSettingsListSectionHeaderInitializer(name, tooltip))
 end
 
+-- A header with text under it. The game has no row for that, so it's one of its headers made as tall as the text needs,
+-- which leaves the gap there is between two options.
+local NOTE_TOP, NOTE_WIDTH, NOTE_GAP = 39, 609, 7 -- a row is 636 wide, and its title 7 in and 16 down
+local function NotedHeader(layout, name, note)
+	local text = CreateFrame("Frame", nil, UIParent):CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+	text:Hide()
+	text:SetWidth(NOTE_WIDTH)
+	text:SetJustifyH("LEFT")
+	text:SetText(note)
+	local initializer = CreateSettingsListSectionHeaderInitializer(name)
+	initializer.GetExtent = function() return NOTE_TOP + text:GetStringHeight() + NOTE_GAP end
+	OnRow(initializer, function(frame)
+		text:SetParent(frame)
+		text:ClearAllPoints()
+		text:SetPoint("TOPLEFT", 7, -NOTE_TOP)
+		text:Show()
+	end, function(frame)
+		if text:GetParent() == frame then text:Hide() end -- the row may be on another frame already
+	end)
+	layout:AddInitializer(initializer)
+end
+
 -- A button row. With a name it reads like the other rows, label on the left; with "" it has no label of its own and
 -- lines up with the other labels, as Blizzard's Open Edit Mode button on its Cooldown Manager options (those get no
 -- tooltip, which would start with the empty name).
 local function Button(layout, name, text, click, tooltip)
 	local initializer = CreateSettingsButtonInitializer(name, text, click, tooltip, true)
 	layout:AddInitializer(initializer)
+	return initializer
+end
+
+-- A button row with its button in the column, labelled or not. The game's Init anchors the button's LEFT again, which
+-- replaces this, so only its width is put back.
+local function ColumnButton(layout, name, text, click, tooltip)
+	local initializer = Button(layout, name, text, click, tooltip)
+	OnRow(initializer, function(frame)
+		if not frame.Button then return end
+		frame.Button:SetWidth(COLUMN.BUTTON_WIDTH)
+		frame.Button:ClearAllPoints()
+		frame.Button:SetPoint("LEFT", frame, "CENTER", COLUMN.LEFT, 0)
+	end, function(frame)
+		if frame.Button then frame.Button:SetWidth(COLUMN.GAME_BUTTON_WIDTH) end
+	end)
 	return initializer
 end
 
@@ -167,10 +233,21 @@ local function CloseSettingsPanel()
 	end
 end
 
+-- What Profiles.lua (loaded after this file) builds its page with: the same settings, rows and refresh as this page's.
+ns.OptionsKit = {
+	POPUP_PREFIX = POPUP_PREFIX,
+	Register = Register,
+	SelectionText = SelectionText,
+	Dropdown = Dropdown,
+	Choices = Choices,
+	Header = Header,
+	ColumnButton = ColumnButton,
+	RefreshSoon = RefreshSoon,
+}
+
 -- The root page -------------------------------------------------------------------------------------------------------
 
 local function OpenEditMode()
-	if not (ns.EditMode and ns.EditMode.Open) then return end
 	-- Only close the page when Edit Mode will open; otherwise Open says why it can't.
 	if not ns.InCombat() and EditModeManagerFrame and EditModeManagerFrame:CanEnterEditMode() then
 		CloseSettingsPanel()
@@ -180,8 +257,7 @@ end
 
 local function FontChoices()
 	local list = {}
-	local fonts = ns.Media and ns.Media.Fonts and ns.Media.Fonts() or {}
-	for _, font in ipairs(fonts) do
+	for _, font in ipairs(ns.Media.Fonts()) do
 		list[#list + 1] = { value = font.value or "", text = font.text }
 	end
 	return list
@@ -209,6 +285,7 @@ end
 
 -- The game's own combat text settings (design document 4.3), with Blizzard's own labels and tooltips. Text on Target
 -- is drawn by the game over targets; CTX can only switch it.
+--
 -- The game's Text on Me switches, as its own Combat options list them (CombatOverrides.lua): label, tooltip, setting.
 local TEXT_ON_ME = {
 	{ "COMBAT_TEXT_SHOW_DODGE_PARRY_MISS_TEXT", "OPTION_TOOLTIP_COMBAT_TEXT_SHOW_DODGE_PARRY_MISS",
@@ -264,6 +341,7 @@ local function SetGameSetting(cvar, label, on)
 	end
 	RefreshSoon()
 end
+ns.OptionsKit.SetGameSetting = SetGameSetting
 
 local function GameCheckbox(cvar, label, tooltip)
 	local setting = Register(category, "GAME_" .. cvar, Settings.VarType.Boolean, label, Settings.CannotDefault,
@@ -287,7 +365,7 @@ local function TextOnMe(parent, modifiable)
 			if C_CVar.GetCVarBool(entry[3]) ~= on then SetGameSetting(entry[3], GlobalText(entry[1], entry[3]), on) end
 		end
 	end
-	local function Options()
+	local function MenuOptions()
 		local container = Settings.CreateControlTextContainer()
 		for index, entry in ipairs(TEXT_ON_ME) do
 			local option = container:AddCheckbox(index, GlobalText(entry[1], entry[3]), GlobalText(entry[2]))
@@ -297,7 +375,7 @@ local function TextOnMe(parent, modifiable)
 	end
 	local label = GlobalText("FLOATING_COMBAT_TEXT_ON_ME_DROPDOWN_LABEL", L.OPT_TEXT_ON_ME)
 	local setting = Register(category, "GAME_TEXT_ON_ME", Settings.VarType.Number, "", Settings.CannotDefault, Get, Set)
-	local initializer = Settings.CreateDropdown(category, setting, Options)
+	local initializer = InColumn(Settings.CreateDropdown(category, setting, MenuOptions))
 	initializer:SetParentInitializer(parent, modifiable)
 	SelectionText(initializer, function() return label end)
 	initializer.noTooltip = true
@@ -308,7 +386,7 @@ end
 local function TextOnTarget(parent, modifiable)
 	local setting = Register(category, "GAME_TEXT_ON_TARGET", Settings.VarType.Number, "", Settings.CannotDefault,
 		function() return 0 end, function() end)
-	local initializer = Settings.CreateDropdown(category, setting, function() return {} end)
+	local initializer = InColumn(Settings.CreateDropdown(category, setting, function() return {} end))
 	initializer.customMenuGenerator = function(_, root)
 		local function IsRadioSelected(data) return C_CVar.GetCVarBool(data.cvar) == data.value end
 		local function SetRadioSelected(data)
@@ -353,13 +431,6 @@ local function TextOnTarget(parent, modifiable)
 	return initializer
 end
 
-local function CooldownChoices()
-	return {
-		{ value = "cdm", text = L.OPT_COOLDOWN_SOURCE_CDM, tooltip = L.OPT_COOLDOWN_SOURCE_CDM_TIP },
-		{ value = "all", text = L.OPT_COOLDOWN_SOURCE_ALL, tooltip = L.OPT_COOLDOWN_SOURCE_ALL_TIP },
-	}
-end
-
 local function CooldownSetting(field, varType, name)
 	local defaults = Default("cooldowns")
 	local function Get()
@@ -373,20 +444,197 @@ local function CooldownSetting(field, varType, name)
 		end
 		ns.profile.cooldowns[field] = value
 		ns.Changed("cooldowns")
-		RefreshSoon() -- the minimum greys out or back in with the source
 	end
 	return Register(category, "COOLDOWNS_" .. field, varType, name, defaults and defaults[field], Get, Set)
 end
 
--- The minimum only applies when every spell is followed: chosen, or because the Cooldown Manager is off.
-local function MinimumApplies()
-	local cooldowns = ns.profile and ns.profile.cooldowns
-	return not cooldowns or cooldowns.source == "all" or not C_CVar.GetCVarBool("cooldownViewerEnabled")
+-- "Only the Cooldown Manager's" needs the game's Cooldown Manager on; without it every spell is followed.
+local function CooldownManagerOn()
+	return C_CVar.GetCVarBool("cooldownViewerEnabled") == true
 end
 
-local function PresetPopup(preset)
-	if RefuseInCombat() then return end
-	StaticPopup_Show(POPUP_PREFIX .. "PRESET", preset.label, nil, preset.key)
+-- Ignored spells (design document 4.4): a window of its own, as a list doesn't fit a settings row. Spells are typed as
+-- a name or ID, as a trigger's spell is, and kept as IDs; Cooldowns.lua leaves out every spell of the same name.
+local IGNORE_WINDOW = "CombatTextExtendedIgnoredSpells"
+local IGNORE_ROW_HEIGHT = 26
+local ignoreWindow
+
+local function IgnoreList()
+	local cooldowns = ns.profile and ns.profile.cooldowns
+	if not cooldowns then return nil end
+	if type(cooldowns.ignore) ~= "table" then cooldowns.ignore = {} end
+	return cooldowns.ignore
+end
+
+local function SpellNameOf(id)
+	local name = ns.Readable(C_Spell.GetSpellName(id))
+	return type(name) == "string" and name ~= "" and name or nil
+end
+
+-- The list's rows: the ignored spells by name, alphabetically (one row per name: the ranks are the same spell).
+local function IgnoreRows()
+	local rows, seen = {}, {}
+	for index, id in ipairs(IgnoreList() or {}) do
+		local name = SpellNameOf(id) or tostring(id)
+		if not seen[name] then
+			seen[name] = true
+			rows[#rows + 1] = { id = id, name = name, index = index }
+		end
+	end
+	table.sort(rows, function(a, b) return a.name < b.name end)
+	return rows
+end
+
+local function RefreshIgnoreWindow()
+	if not (ignoreWindow and ignoreWindow:IsShown()) then return end
+	ignoreWindow.ScrollBox:SetDataProvider(CreateDataProvider(IgnoreRows()), ScrollBoxConstants.RetainScrollPosition)
+end
+
+-- Adds what's typed in the box. Unknown spells are refused; one already on the list (any rank) isn't added again.
+local function AddIgnored()
+	local box = ignoreWindow.Input
+	local list = IgnoreList()
+	if not list or RefuseInCombat() then return end
+	local id = ns.ResolveSpell(box:GetText())
+	if not id then
+		ns.Refuse(L.POPUP_SPELL_UNKNOWN)
+		return
+	end
+	local name = SpellNameOf(id)
+	for _, existing in ipairs(list) do
+		if existing == id or name and SpellNameOf(existing) == name then
+			box:SetText("")
+			return
+		end
+	end
+	list[#list + 1] = id
+	box:SetText("")
+	ns.Changed("cooldowns")
+	RefreshIgnoreWindow()
+end
+
+-- Removes a row's spell, and any other rank of it on the list.
+local function RemoveIgnored(data)
+	local list = IgnoreList()
+	if not list or RefuseInCombat() then return end
+	for index = #list, 1, -1 do
+		local id = list[index]
+		if id == data.id or (SpellNameOf(id) or tostring(id)) == data.name then table.remove(list, index) end
+	end
+	ns.Changed("cooldowns")
+	RefreshIgnoreWindow()
+end
+
+local function InitIgnoreRow(row, data)
+	if not row.ctxBuilt then
+		row.ctxBuilt = true
+		row:SetHeight(IGNORE_ROW_HEIGHT)
+		row.Icon = row:CreateTexture(nil, "ARTWORK")
+		row.Icon:SetSize(20, 20)
+		row.Icon:SetPoint("LEFT", 6, 0)
+		row.Name = row:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
+		row.Name:SetPoint("LEFT", row.Icon, "RIGHT", 8, 0)
+		row.Name:SetPoint("RIGHT", -32, 0)
+		row.Name:SetJustifyH("LEFT")
+		row.Name:SetWordWrap(false)
+		row.Remove = CreateFrame("Button", nil, row, "UIPanelCloseButtonNoScripts")
+		row.Remove:SetSize(24, 24)
+		row.Remove:SetPoint("RIGHT", -2, 0)
+		row.Remove:SetScript("OnClick", function(self) RemoveIgnored(self:GetParent().data) end)
+		row.Remove:SetScript("OnEnter", function(self)
+			GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+			GameTooltip_SetTitle(GameTooltip, REMOVE)
+			GameTooltip:Show()
+		end)
+		row.Remove:SetScript("OnLeave", GameTooltip_Hide)
+		row:SetHighlightAtlas("common-button-list-large-hover")
+		-- The spell's own tooltip, to tell which spell a name is.
+		row:SetScript("OnEnter", function(self)
+			GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+			GameTooltip:SetSpellByID(self.data.id)
+			GameTooltip:Show()
+		end)
+		row:SetScript("OnLeave", GameTooltip_Hide)
+	end
+	row.data = data
+	row.Icon:SetTexture(ns.Readable(C_Spell.GetSpellTexture(data.id)) or ns.QUESTION_MARK_ICON)
+	row.Name:SetText(data.name)
+end
+
+local function IgnoreWindow()
+	if ignoreWindow then return ignoreWindow end
+	local frame = CreateFrame("Frame", IGNORE_WINDOW, UIParent)
+	frame:SetSize(360, 400)
+	frame:SetPoint("CENTER")
+	frame:SetFrameStrata("DIALOG")
+	frame:EnableMouse(true)
+	frame:SetMovable(true)
+	frame:SetClampedToScreen(true)
+	frame:RegisterForDrag("LeftButton")
+	frame:SetScript("OnDragStart", frame.StartMoving)
+	frame:SetScript("OnDragStop", frame.StopMovingOrSizing)
+	frame:Hide() -- before the edit box is made, so it doesn't take the keyboard
+	table.insert(UISpecialFrames, IGNORE_WINDOW)
+
+	frame.Border = CreateFrame("Frame", nil, frame, "DialogBorderTranslucentTemplate")
+	ns.TuckBackground(frame.Border)
+	frame.CloseButton = CreateFrame("Button", nil, frame, "UIPanelCloseButton")
+	frame.CloseButton:SetPoint("TOPRIGHT")
+
+	frame.Title = frame:CreateFontString(nil, "ARTWORK", "GameFontHighlightLarge")
+	frame.Title:SetPoint("TOP", 0, -15)
+	frame.Title:SetText(L.OPT_IGNORE_TITLE)
+	frame.Text = frame:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
+	frame.Text:SetPoint("TOPLEFT", 24, -42)
+	frame.Text:SetPoint("TOPRIGHT", -24, -42)
+	frame.Text:SetJustifyH("LEFT")
+	frame.Text:SetText(L.OPT_IGNORE_TEXT)
+
+	frame.Add = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate")
+	frame.Add:SetSize(80, 22)
+	frame.Add:SetPoint("TOPRIGHT", frame.Text, "BOTTOMRIGHT", 0, -10)
+	frame.Add:SetText(ADD)
+	frame.Add:SetScript("OnClick", AddIgnored)
+	frame.Add:Disable()
+	local input = CreateFrame("EditBox", nil, frame, "InputBoxInstructionsTemplate")
+	input:SetAutoFocus(false)
+	input:SetHeight(20)
+	-- The input box's art reaches a few pixels left of the box itself.
+	input:SetPoint("TOPLEFT", frame.Text, "BOTTOMLEFT", 6, -11)
+	input:SetPoint("RIGHT", frame.Add, "LEFT", -8, 0)
+	input:SetMaxLetters(120)
+	input.Instructions:SetText(L.POPUP_SPELL_INPUT)
+	input:SetScript("OnEnterPressed", function() if frame.Add:IsEnabled() then AddIgnored() end end)
+	input:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
+	input:HookScript("OnTextChanged", function(self)
+		frame.Add:SetEnabled((self:GetText() or ""):find("%S") ~= nil)
+	end)
+	frame.Input = input
+
+	local inset = CreateFrame("Frame", nil, frame, "InsetFrameTemplate")
+	inset:SetPoint("TOPLEFT", frame.Text, "BOTTOMLEFT", -4, -42)
+	inset:SetPoint("BOTTOMRIGHT", -20, 20)
+	frame.ScrollBox = CreateFrame("Frame", nil, inset, "WowScrollBoxList")
+	frame.ScrollBox:SetPoint("TOPLEFT", 4, -4)
+	frame.ScrollBox:SetPoint("BOTTOMRIGHT", -22, 4)
+	frame.ScrollBar = CreateFrame("EventFrame", nil, inset, "MinimalScrollBar")
+	frame.ScrollBar:SetPoint("TOPLEFT", frame.ScrollBox, "TOPRIGHT", 6, 0)
+	frame.ScrollBar:SetPoint("BOTTOMLEFT", frame.ScrollBox, "BOTTOMRIGHT", 6, 0)
+	local view = CreateScrollBoxListLinearView()
+	view:SetElementExtent(IGNORE_ROW_HEIGHT)
+	view:SetElementInitializer("Button", InitIgnoreRow)
+	ScrollUtil.InitScrollBoxListWithScrollBar(frame.ScrollBox, frame.ScrollBar, view)
+	ScrollUtil.AddManagedScrollBarVisibilityBehavior(frame.ScrollBox, frame.ScrollBar)
+
+	frame:SetScript("OnShow", RefreshIgnoreWindow)
+	frame:SetScript("OnHide", function() input:SetText("") input:ClearFocus() end)
+	ignoreWindow = frame
+	return frame
+end
+
+local function OpenIgnoreWindow()
+	if RefuseInCombat() or not ns.profile then return end
+	IgnoreWindow():Show()
 end
 
 -- Icon zoom: the slider's value is shown with an example icon, one of the player's tracked spells (else Auto Attack),
@@ -397,22 +645,15 @@ local EXAMPLE_X = 44 -- from the value's left edge, past its widest ("50%"), so 
 local exampleIcon -- on the Zoom row while it's shown
 
 local function ExampleTexture()
-	local texture
-	if ns.Cooldowns and ns.Cooldowns.SampleSpell then texture = select(2, ns.Cooldowns.SampleSpell(true)) end
-	if not texture and C_Spell and C_Spell.GetSpellTexture then
-		texture = ns.Readable(C_Spell.GetSpellTexture(EXAMPLE_SPELL))
-	end
-	return texture or 134400
+	local _, texture = ns.Cooldowns.SampleSpell(true)
+	if not texture then texture = ns.Readable(C_Spell.GetSpellTexture(EXAMPLE_SPELL)) end
+	return texture or ns.QUESTION_MARK_ICON
 end
 
-local function Zoom()
-	local zoom = tonumber((ns.profile or {}).iconZoom)
-	return zoom or Default("iconZoom") or 16
-end
-
+-- value: the slider's while it's moved; nil for the profile's.
 local function UpdateExample(value)
 	if not exampleIcon then return end
-	local crop = math.min(math.max(value or Zoom(), 0), 90) / 200
+	local crop = ns.Areas.IconCrop(value)
 	exampleIcon:SetTexture(ExampleTexture())
 	exampleIcon:SetTexCoord(crop, 1 - crop, crop, 1 - crop)
 end
@@ -450,6 +691,37 @@ local function AddExample(initializer)
 		exampleIcon = icon
 		UpdateExample()
 	end
+end
+
+-- Outgoing Text (design document 4.3): account-wide, as the game's combat log filters are.
+local OUTGOING_POPUP = POPUP_PREFIX .. "OUTGOING_RELOAD"
+StaticPopupDialogs[OUTGOING_POPUP] = {
+	text = L.OPT_OUTGOING_RELOAD,
+	button1 = RELOADUI,
+	button2 = L.PROMPT_NOT_NOW,
+	OnAccept = function() ReloadUI() end,
+	timeout = 0,
+	whileDead = true,
+	hideOnEscape = true,
+}
+
+local function OutgoingCheckbox()
+	local function Set(on)
+		if RefuseInCombat() then
+			RefreshSoon()
+			return
+		end
+		ns.Outgoing.SetOn(on)
+		if on and not ns.Outgoing.Ready() then StaticPopup_Show(OUTGOING_POPUP) end
+	end
+	local function Tooltip()
+		local tip = ns.Digits.FITS and L.OPT_OUTGOING_TIP or L.OPT_OUTGOING_TIP_MATCHED
+		if not ns.OutgoingOn() or ns.Outgoing.Ready() then return tip end
+		return tip .. "\n\n" .. (ns.Outgoing.Paused() and L.OPT_OUTGOING_PAUSED or L.OPT_OUTGOING_WAITING)
+	end
+	local setting = Register(category, "OUTGOING_TEXT", Settings.VarType.Boolean, L.OPT_OUTGOING, false,
+		ns.OutgoingOn, Set)
+	return Settings.CreateCheckbox(category, setting, Tooltip)
 end
 
 local function BuildRoot()
@@ -500,551 +772,28 @@ local function BuildRoot()
 
 	-- Cooldowns (design document 4.4).
 	Header(layout, L.OPT_HEADER_COOLDOWNS)
-	Dropdown(category, CooldownSetting("source", Settings.VarType.String, L.OPT_COOLDOWN_SOURCE),
-		Choices(CooldownChoices), L.OPT_COOLDOWN_SOURCE_TIP)
 	local sliderOptions = Settings.CreateSliderOptions(0, 60, 1)
 	sliderOptions:SetLabelFormatter(MinimalSliderWithSteppersMixin.Label.Right, function(value)
 		return L.OPT_SECONDS:format(value)
 	end)
-	local minimum = Settings.CreateSlider(category,
+	Settings.CreateSlider(category,
 		CooldownSetting("minLength", Settings.VarType.Number, L.OPT_COOLDOWN_MIN), sliderOptions, L.OPT_COOLDOWN_MIN_TIP)
-	minimum:AddModifyPredicate(MinimumApplies)
-	minimum:AddEvaluateStateCVar("cooldownViewerEnabled")
-end
+	local cdmOnly = Settings.CreateCheckbox(category,
+		CooldownSetting("cdmOnly", Settings.VarType.Boolean, L.OPT_COOLDOWN_CDM_ONLY), L.OPT_COOLDOWN_CDM_ONLY_TIP)
+	cdmOnly:AddModifyPredicate(CooldownManagerOn)
+	cdmOnly:AddEvaluateStateCVar("cooldownViewerEnabled")
+	ColumnButton(layout, L.OPT_COOLDOWN_IGNORE, L.OPT_COOLDOWN_IGNORE_BUTTON, OpenIgnoreWindow, L.OPT_COOLDOWN_IGNORE_TIP)
 
--- Profiles ------------------------------------------------------------------------------------------------------------
--- AceDB profiles, as Better Personal Resource Display and Cooldown Manager Centered offer them (settings.md 2).
-
-local function Trim(text)
-	return (tostring(text or ""):gsub("^%s+", ""):gsub("%s+$", ""))
-end
-
-local function ProfileNames(skipCurrent)
-	local names = {}
-	if not ns.db then return names end
-	local current = ns.db:GetCurrentProfile()
-	for _, name in ipairs((ns.db:GetProfiles({}))) do
-		if not (skipCurrent and name == current) then names[#names + 1] = name end
-	end
-	table.sort(names)
-	return names
-end
-
-local function ProfileExists(name)
-	for _, existing in ipairs(ProfileNames()) do
-		if existing == name then return true end
-	end
-	return false
-end
-
-local function ProfileChoices(skipCurrent, extra)
-	return function()
-		local list = {}
-		local seen = {}
-		for _, name in ipairs(ProfileNames(skipCurrent)) do
-			list[#list + 1] = { value = name, text = name }
-			seen[name] = true
-		end
-		if extra and not seen[extra] then
-			table.insert(list, 1, { value = extra, text = extra })
-		end
-		return list
+	NotedHeader(layout, L.OPT_HEADER_OUTGOING, L.OPT_OUTGOING_NOTE)
+	local outgoing = OutgoingCheckbox()
+	local function Usable() return ns.OutgoingOn() and ns.Digits.FITS end
+	Dropdown(category, ProfileSetting(category, "outgoingFont", Settings.VarType.String, L.OPT_OUTGOING_FONT),
+		Choices(function() return ns.Digits.FACES end), L.OPT_OUTGOING_FONT_TIP):SetParentInitializer(outgoing, Usable)
+	if not ns.Digits.ALWAYS_MORE then
+		Settings.CreateCheckbox(category, ProfileSetting(category, "secondAmounts", Settings.VarType.Boolean,
+			L.OPT_SECOND_AMOUNTS), L.OPT_SECOND_AMOUNTS_TIP):SetParentInitializer(outgoing, Usable)
 	end
 end
-
-local function HasOtherProfiles()
-	return #ProfileNames(true) > 0
-end
-
--- A dropdown that picks a profile to act on (copy from, delete): it always reads as a prompt, and picking one asks to
--- confirm.
-local function PickerDropdown(where, variable, name, tooltip, popup)
-	local setting = Register(where, variable, Settings.VarType.String, name, Settings.CannotDefault,
-		function() return "" end,
-		function(value)
-			if value == "" or RefuseInCombat() then return end
-			StaticPopup_Show(popup, value, ns.db and ns.db:GetCurrentProfile() or "", value)
-		end)
-	local initializer = Dropdown(where, setting, Choices(ProfileChoices(true)), tooltip)
-	SelectionText(initializer, function() return L.PROFILE_CHOOSE end)
-	initializer:AddModifyPredicate(HasOtherProfiles)
-	return initializer
-end
-
--- Export and import (design document 4.2): the profile as CBOR, deflated and in URL-safe base64, behind a version
--- prefix. The game's own encoding, so no extra libraries; every step can fail on bad input, so each is guarded.
-
--- A plain copy of the profile: AceDB's tables carry metatables for their defaults, which CBOR doesn't need.
-local function PlainCopy(value)
-	if type(value) ~= "table" then return value end
-	local copy = {}
-	for key, inner in pairs(value) do
-		local keyType, innerType = type(key), type(inner)
-		if (keyType == "string" or keyType == "number") and innerType ~= "function" and innerType ~= "userdata" then
-			copy[key] = PlainCopy(inner)
-		end
-	end
-	return copy
-end
-
-local function Step(fn)
-	local ok, result = pcall(fn)
-	if ok then return result end
-	return nil
-end
-
-local function Encode(profile)
-	local cbor = Step(function() return C_EncodingUtil.SerializeCBOR(PlainCopy(profile)) end)
-	if type(cbor) ~= "string" then return nil end
-	local packed = Step(function()
-		return C_EncodingUtil.CompressString(cbor, Enum.CompressionMethod.Deflate, Enum.CompressionLevel.OptimizeForSize)
-	end)
-	if type(packed) ~= "string" then return nil end
-	local text = Step(function() return C_EncodingUtil.EncodeBase64(packed, Enum.Base64Variant.StandardUrlSafe) end)
-	if type(text) ~= "string" then return nil end
-	return EXPORT_PREFIX .. text
-end
-
--- Only the profile's own fields, each of the type its default has (false defaults also take text or a table: a font
--- name, a colour). Areas have no defaults (players add them), so any table is taken.
-local function Validate(data)
-	if type(data) ~= "table" then return nil end
-	local defaults = ns.PROFILE_DEFAULTS or {}
-	local clean, any = {}, false
-	for key, default in pairs(defaults) do
-		local value = data[key]
-		if value ~= nil then
-			local valueType = type(value)
-			if valueType ~= type(default) and not (default == false and (valueType == "string" or valueType == "table")) then
-				return nil
-			end
-			clean[key] = value
-			any = true
-		end
-	end
-	if data.areas ~= nil then
-		if type(data.areas) ~= "table" then return nil end
-		clean.areas = data.areas
-		any = true
-	end
-	return any and clean or nil
-end
-
-local function Decode(text)
-	text = Trim(text)
-	if text:sub(1, #EXPORT_PREFIX) ~= EXPORT_PREFIX then return nil end
-	local body = text:sub(#EXPORT_PREFIX + 1)
-	local packed = Step(function() return C_EncodingUtil.DecodeBase64(body, Enum.Base64Variant.StandardUrlSafe) end)
-	if type(packed) ~= "string" or packed == "" then return nil end
-	local cbor = Step(function() return C_EncodingUtil.DecompressString(packed, Enum.CompressionMethod.Deflate) end)
-	if type(cbor) ~= "string" or cbor == "" then return nil end
-	return Validate(Step(function() return C_EncodingUtil.DeserializeCBOR(cbor) end))
-end
-
--- Fills a table that may carry AceDB's defaults without replacing it, so the defaults stay in place.
-local function Merge(into, from)
-	for key, value in pairs(from) do
-		if type(value) == "table" and type(into[key]) == "table" then
-			Merge(into[key], value)
-		else
-			into[key] = value
-		end
-	end
-end
-
--- A new profile from imported data. Areas and the player's own triggers are lists the player builds, so they're
--- taken as they are rather than merged into the new profile's preset areas.
-local function CreateImported(name, data)
-	ns.db:SetProfile(name)
-	local profile = ns.db.profile
-	local areas = data.areas
-	data.areas = nil
-	local custom = type(data.triggers) == "table" and data.triggers.custom or nil
-	if type(data.triggers) == "table" then data.triggers.custom = nil end
-	Merge(profile, data)
-	if type(areas) == "table" and next(areas) ~= nil then profile.areas = areas end
-	if type(profile.triggers) == "table" then profile.triggers.custom = type(custom) == "table" and custom or nil end
-	ns.ProfileChanged()
-end
-
-local function NewProfile(name)
-	ns.db:SetProfile(name)
-end
-
--- Checks a name typed for a new profile. Returns it, or nil after saying why not.
-local function NewName(editBox)
-	local name = Trim(editBox:GetText())
-	if name == "" then return nil end
-	if ProfileExists(name) then
-		ns.Print(L.PROFILE_EXISTS:format(name))
-		return nil
-	end
-	return name
-end
-
--- Importing MSBT's profiles: its saved settings file is pasted into a window of its own, as it's many lines and a
--- popup's box takes one. Then a popup lists the profiles found and asks.
-local MSBT_WINDOW = "CombatTextExtendedMSBTImport"
-local msbtWindow
-
-local function MSBTNext()
-	if RefuseInCombat() or not ns.MSBTImport then return end
-	local profiles = ns.MSBTImport.Parse(msbtWindow.EditBox:GetText())
-	if not profiles then
-		ns.Print(L.PROFILE_MSBT_BAD)
-		return
-	end
-	msbtWindow:Hide()
-	StaticPopup_Show(POPUP_PREFIX .. "PROFILE_MSBT", table.concat(ns.MSBTImport.Names(profiles), "\n"), nil, profiles)
-end
-
-local function MSBTWindow()
-	if msbtWindow then return msbtWindow end
-	local frame = CreateFrame("Frame", MSBT_WINDOW, UIParent)
-	frame:SetSize(520, 380)
-	frame:SetPoint("CENTER")
-	frame:SetFrameStrata("DIALOG")
-	frame:EnableMouse(true)
-	frame:SetMovable(true)
-	frame:SetClampedToScreen(true)
-	frame:RegisterForDrag("LeftButton")
-	frame:SetScript("OnDragStart", frame.StartMoving)
-	frame:SetScript("OnDragStop", frame.StopMovingOrSizing)
-	frame:Hide()
-	table.insert(UISpecialFrames, MSBT_WINDOW)
-
-	frame.Border = CreateFrame("Frame", nil, frame, "DialogBorderTranslucentTemplate")
-	ns.TuckBackground(frame.Border)
-	frame.CloseButton = CreateFrame("Button", nil, frame, "UIPanelCloseButton")
-	frame.CloseButton:SetPoint("TOPRIGHT")
-
-	frame.Title = frame:CreateFontString(nil, "ARTWORK", "GameFontHighlightLarge")
-	frame.Title:SetPoint("TOP", 0, -15)
-	frame.Title:SetText(L.PROFILE_MSBT_PASTE_TITLE)
-	frame.Text = frame:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
-	frame.Text:SetPoint("TOPLEFT", 24, -42)
-	frame.Text:SetPoint("TOPRIGHT", -24, -42)
-	frame.Text:SetJustifyH("LEFT")
-	frame.Text:SetText(L.PROFILE_MSBT_PASTE_TEXT)
-
-	local box = CreateFrame("Frame", nil, frame, "InsetFrameTemplate")
-	box:SetPoint("TOPLEFT", frame.Text, "BOTTOMLEFT", -4, -10)
-	box:SetPoint("BOTTOMRIGHT", -20, 50)
-	local scroll = CreateFrame("ScrollFrame", nil, box, "ScrollFrameTemplate")
-	scroll:SetPoint("TOPLEFT", 8, -6)
-	scroll:SetPoint("BOTTOMRIGHT", -26, 6)
-	local edit = CreateFrame("EditBox", nil, scroll)
-	edit:SetMultiLine(true)
-	edit:SetAutoFocus(false)
-	edit:SetFontObject("ChatFontNormal")
-	edit:SetWidth(430)
-	edit:SetScript("OnEscapePressed", function() frame:Hide() end)
-	edit:SetScript("OnTextChanged", function(self)
-		frame.Next:SetEnabled((self:GetText() or ""):find("%S") ~= nil)
-	end)
-	scroll:SetScrollChild(edit)
-	-- A click anywhere in the box, not just on the text so far, puts the cursor in it.
-	box:SetScript("OnMouseDown", function() edit:SetFocus() end)
-	frame.EditBox = edit
-
-	frame.Next = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate")
-	frame.Next:SetSize(120, 22)
-	frame.Next:SetPoint("BOTTOMRIGHT", frame, "BOTTOM", -4, 18)
-	frame.Next:SetText(NEXT)
-	frame.Next:SetScript("OnClick", MSBTNext)
-	frame.Cancel = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate")
-	frame.Cancel:SetSize(120, 22)
-	frame.Cancel:SetPoint("BOTTOMLEFT", frame, "BOTTOM", 4, 18)
-	frame.Cancel:SetText(CANCEL)
-	frame.Cancel:SetScript("OnClick", function() frame:Hide() end)
-
-	-- The pasted file isn't kept once the window closes.
-	frame:SetScript("OnHide", function() edit:SetText("") end)
-	msbtWindow = frame
-	return frame
-end
-
-local function ImportMSBT()
-	if RefuseInCombat() or not ns.db then return end
-	local frame = MSBTWindow()
-	frame.EditBox:SetText("")
-	frame.Next:Disable()
-	frame:Show()
-	frame.EditBox:SetFocus()
-end
-
-local function ExportProfile()
-	if RefuseInCombat() or not ns.db then return end
-	local text = Encode(ns.profile)
-	if not text then
-		ns.Print(L.PROFILE_EXPORT_FAILED)
-		return
-	end
-	StaticPopup_Show(POPUP_PREFIX .. "PROFILE_EXPORT", ns.db:GetCurrentProfile(), nil, { text = text })
-end
-
-local function BuildProfiles()
-	local layout
-	profilesCategory, layout = Settings.RegisterVerticalLayoutSubcategory(category, L.PROFILE_PAGE)
-
-	local active = Register(profilesCategory, "PROFILE_ACTIVE", Settings.VarType.String, L.PROFILE_ACTIVE,
-		Settings.CannotDefault,
-		function() return ns.db and ns.db:GetCurrentProfile() or "" end,
-		function(value)
-			if not ns.db or RefuseInCombat() then
-				RefreshSoon()
-				return
-			end
-			ns.db:SetProfile(value)
-		end)
-	Dropdown(profilesCategory, active, Choices(ProfileChoices(false)))
-
-	-- The default for new characters may name a profile that doesn't exist yet (AceDB makes it on first use).
-	local defaultSetting = Register(profilesCategory, "PROFILE_DEFAULT", Settings.VarType.String, L.PROFILE_DEFAULT,
-		Settings.CannotDefault,
-		function() return ns.global and ns.global.defaultProfile or "Default" end,
-		function(value)
-			if not ns.global or RefuseInCombat() then
-				RefreshSoon()
-				return
-			end
-			ns.global.defaultProfile = value
-		end)
-	Dropdown(profilesCategory, defaultSetting, Choices(function()
-		return ProfileChoices(false, ns.global and ns.global.defaultProfile or "Default")()
-	end))
-
-	Button(layout, "", L.PROFILE_NEW, function()
-		if RefuseInCombat() then return end
-		StaticPopup_Show(POPUP_PREFIX .. "PROFILE_NEW")
-	end)
-	PickerDropdown(profilesCategory, "PROFILE_COPY", L.PROFILE_COPY, nil, POPUP_PREFIX .. "PROFILE_COPY")
-	PickerDropdown(profilesCategory, "PROFILE_DELETE", L.PROFILE_DELETE, nil,
-		POPUP_PREFIX .. "PROFILE_DELETE")
-	Button(layout, "", L.PROFILE_RESET, function()
-		if RefuseInCombat() or not ns.db then return end
-		StaticPopup_Show(POPUP_PREFIX .. "PROFILE_RESET", ns.db:GetCurrentProfile())
-	end)
-	Button(layout, "", L.PROFILE_EXPORT, ExportProfile)
-	Button(layout, "", L.PROFILE_IMPORT, function()
-		if RefuseInCombat() then return end
-		StaticPopup_Show(POPUP_PREFIX .. "PROFILE_IMPORT")
-	end)
-	Button(layout, L.PROFILE_MSBT, L.PROFILE_MSBT_IMPORT, ImportMSBT, L.PROFILE_MSBT_TIP)
-
-	-- Presets (design document 1.1, 4.1): each sets up the profile in use (areas, event types, style), after asking.
-	Header(layout, L.OPT_HEADER_PRESETS, L.OPT_HEADER_PRESETS_TIP)
-	for _, preset in ipairs(ns.PRESETS or {}) do
-		Button(layout, preset.label, L.OPT_PRESET_USE, function() PresetPopup(preset) end, preset.description)
-	end
-end
-
--- Popups --------------------------------------------------------------------------------------------------------------
-
-local function Popup(key, info)
-	local name = POPUP_PREFIX .. key
-	info.timeout = 0
-	info.whileDead = true
-	info.hideOnEscape = true
-	StaticPopupDialogs[name] = info
-	popups[#popups + 1] = name
-end
-
--- Enter clicks the first button, as in the game's own popups with a text box.
-local function EnterClicksAccept(editBox)
-	local button = editBox:GetParent():GetButton1()
-	if button:IsEnabled() then button:Click() end
-end
-
--- The first button only works once something is typed.
-local function NeedsText(editBox)
-	StaticPopup_StandardNonEmptyTextHandler(editBox)
-end
-
-local function DisableAccept(dialog)
-	dialog:GetButton1():Disable()
-end
-
--- The game's switches that keep a preset's text from showing: those of every type the preset sets up and leaves on,
--- where the game has all of the type's switches off.
-local function SwitchesOff(preset)
-	local cvars, seen = {}, {}
-	for key in pairs(preset.types or {}) do
-		local def = ns.TYPE and ns.TYPE[key]
-		local settings = ns.Router and ns.Router.TypeSettings and ns.Router.TypeSettings(key)
-		local list = def and (def.gameSettings or (def.gameSetting and { def.gameSetting }))
-		if list and settings and settings.enabled ~= false then
-			local anyOn = false
-			for _, cvar in ipairs(list) do
-				if ns.GameSetting(cvar) then anyOn = true end
-			end
-			for _, cvar in ipairs(anyOn and {} or list) do
-				if not seen[cvar] then
-					seen[cvar] = true
-					cvars[#cvars + 1] = cvar
-				end
-			end
-		end
-	end
-	table.sort(cvars)
-	return cvars
-end
-
--- After a preset with gameSwitches is applied, asks once to turn on the game's switches its text needs. Asking keeps
--- the game's settings the player's own: nothing changes unless they click Turn On.
-local function OfferSwitches(key)
-	local preset = ns.PRESET and ns.PRESET[key]
-	if not (preset and preset.gameSwitches) then return end
-	local cvars = SwitchesOff(preset)
-	if #cvars == 0 then return end
-	local labels = {}
-	for i, cvar in ipairs(cvars) do
-		labels[i] = ns.GameSettingLabel(cvar) or cvar
-	end
-	StaticPopup_Show(POPUP_PREFIX .. "SWITCHES", table.concat(labels, "\n"), nil, cvars)
-end
-
-Popup("PRESET", {
-	text = L.OPT_PRESET_CONFIRM, -- %s the preset's name
-	button1 = YES, button2 = NO, showAlert = true,
-	OnAccept = function(_, key)
-		if RefuseInCombat() or not ns.ApplyPreset then return end
-		ns.ApplyPreset(key)
-		C_Timer.After(0, function() OfferSwitches(key) end)
-	end,
-})
-
-Popup("SWITCHES", {
-	text = L.OPT_PRESET_SWITCHES, -- %s the switches, one per line, in the game's words
-	button1 = L.OPT_PRESET_SWITCHES_ON, button2 = L.OPT_PRESET_SWITCHES_NOT_NOW,
-	OnAccept = function(_, cvars)
-		if RefuseInCombat() then return end
-		for _, cvar in ipairs(cvars or {}) do
-			SetGameSetting(cvar, ns.GameSettingLabel(cvar) or cvar, true)
-		end
-	end,
-})
-
-Popup("PROFILE_NEW", {
-	text = L.PROFILE_NEW_TEXT,
-	button1 = ACCEPT, button2 = CANCEL,
-	hasEditBox = true, maxLetters = NAME_LETTERS,
-	OnShow = DisableAccept,
-	EditBoxOnTextChanged = NeedsText,
-	EditBoxOnEnterPressed = EnterClicksAccept,
-	OnAccept = function(dialog)
-		if RefuseInCombat() or not ns.db then return end
-		local name = NewName(dialog:GetEditBox())
-		if not name then return true end
-		NewProfile(name)
-	end,
-})
-
-Popup("PROFILE_COPY", {
-	text = L.PROFILE_COPY_CONFIRM, -- %s the profile copied from, %s the current one
-	button1 = YES, button2 = NO, showAlert = true,
-	OnAccept = function(_, source)
-		if RefuseInCombat() or not ns.db or not ProfileExists(source) then return end
-		if source == ns.db:GetCurrentProfile() then return end
-		ns.db:CopyProfile(source)
-	end,
-})
-
-Popup("PROFILE_DELETE", {
-	text = L.PROFILE_DELETE_CONFIRM, -- %s the profile
-	button1 = YES, button2 = NO, showAlert = true,
-	OnAccept = function(_, name)
-		if RefuseInCombat() or not ns.db or not ProfileExists(name) then return end
-		if name == ns.db:GetCurrentProfile() then return end
-		ns.db:DeleteProfile(name)
-		-- New characters would otherwise get a fresh profile of that name back.
-		if ns.global and ns.global.defaultProfile == name then
-			ns.global.defaultProfile = "Default"
-		end
-		RefreshSoon()
-	end,
-})
-
-Popup("PROFILE_RESET", {
-	text = L.PROFILE_RESET_CONFIRM, -- %s the profile
-	button1 = YES, button2 = NO, showAlert = true,
-	OnAccept = function()
-		if RefuseInCombat() or not ns.db then return end
-		ns.db:ResetProfile()
-	end,
-})
-
--- The text is selected for copying, and typing can't change it.
-Popup("PROFILE_EXPORT", {
-	text = L.PROFILE_EXPORT_TEXT, -- %s the profile
-	button1 = CLOSE,
-	hasEditBox = true, editBoxWidth = 350, maxLetters = 0,
-	OnShow = function(dialog, data)
-		local editBox = dialog:GetEditBox()
-		editBox:SetText(data.text)
-		editBox:HighlightText()
-		editBox:SetFocus()
-	end,
-	EditBoxOnTextChanged = function(editBox, data)
-		-- Not while hiding, when the game empties the box for the next popup.
-		if editBox:GetParent():IsShown() and data and editBox:GetText() ~= data.text then
-			editBox:SetText(data.text)
-			editBox:HighlightText()
-		end
-	end,
-	EditBoxOnEnterPressed = function(editBox) editBox:GetParent():Hide() end,
-})
-
--- Then this character uses the profile made from MSBT's Default (or the first made).
-Popup("PROFILE_MSBT", {
-	text = L.PROFILE_MSBT_CONFIRM, -- %s MSBT's profiles, one per line
-	button1 = YES, button2 = NO,
-	OnAccept = function(_, profiles)
-		if RefuseInCombat() or not ns.db or not ns.MSBTImport then return end
-		local made, target = ns.MSBTImport.ImportAll(profiles)
-		if #made == 0 then return end
-		ns.Print(L.PROFILE_MSBT_DONE:format(table.concat(made, ", ")))
-		if target then
-			ns.db:SetProfile(target)
-			C_Timer.After(0, function() OfferSwitches("msbt") end)
-		end
-		RefreshSoon()
-	end,
-})
-
--- Importing is two steps, as in both model addons: paste the text (checked before going on), then name the profile.
-Popup("PROFILE_IMPORT", {
-	text = L.PROFILE_IMPORT_TEXT,
-	button1 = NEXT, button2 = CANCEL,
-	hasEditBox = true, editBoxWidth = 350, maxLetters = 0,
-	OnShow = DisableAccept,
-	EditBoxOnTextChanged = NeedsText,
-	EditBoxOnEnterPressed = EnterClicksAccept,
-	OnAccept = function(dialog)
-		if RefuseInCombat() then return end
-		local data = Decode(dialog:GetEditBox():GetText())
-		if not data then
-			ns.Print(L.PROFILE_IMPORT_BAD)
-			return true
-		end
-		StaticPopup_Show(POPUP_PREFIX .. "PROFILE_IMPORT_NAME", nil, nil, data)
-	end,
-})
-
-Popup("PROFILE_IMPORT_NAME", {
-	text = L.PROFILE_IMPORT_NAME_TEXT,
-	button1 = ACCEPT, button2 = CANCEL,
-	hasEditBox = true, maxLetters = NAME_LETTERS,
-	OnShow = DisableAccept,
-	EditBoxOnTextChanged = NeedsText,
-	EditBoxOnEnterPressed = EnterClicksAccept,
-	OnAccept = function(dialog, data)
-		if RefuseInCombat() or not ns.db then return end
-		local name = NewName(dialog:GetEditBox())
-		if not name then return true end
-		CreateImported(name, data)
-	end,
-})
 
 -- Opening -------------------------------------------------------------------------------------------------------------
 
@@ -1059,11 +808,6 @@ end
 
 -- The game's rows show their name as a tooltip even when there's nothing more to say. On CTX's pages a tooltip that's
 -- only that title is hidden (one hook on the game's settings tooltip, which does nothing on its other pages).
-local function OnOwnPage()
-	local current = SettingsPanel and SettingsPanel.GetCurrentCategory and SettingsPanel:GetCurrentCategory()
-	return current ~= nil and (current == category or current == profilesCategory)
-end
-
 local function HideBareTooltips()
 	if not (SettingsTooltip and SettingsTooltip.NumLines) then return end
 	hooksecurefunc(SettingsTooltip, "Show", function(tooltip)
@@ -1072,17 +816,50 @@ local function HideBareTooltips()
 	end)
 end
 
+-- No Defaults button on CTX's pages: Reset Profile, which asks first, is on Profiles. The game has no switch for it per
+-- page; it only hides the button while searching, and shows it again when the search is cleared, right after displaying
+-- the page again (SettingsPanelMixin:OnSearchTextChanged). So the button is hidden whenever one of CTX's pages is
+-- displayed, kept hidden if the game shows it again there, and shown again on the next page only if CTX hid it.
+local function HideDefaultsButton()
+	local panel = SettingsPanel
+	local list = panel and panel.GetSettingsList and panel:GetSettingsList()
+	local button = list and list.Header and list.Header.DefaultsButton
+	if not (button and button.HookScript and type(panel.DisplayCategory) == "function") then return end
+	local onOwnPage, hiddenByCTX = false, false
+	hooksecurefunc(panel, "DisplayCategory", function(_, shown)
+		onOwnPage = shown ~= nil and (shown == category or shown == profilesCategory)
+		if onOwnPage then
+			if button:IsShown() then
+				button:Hide()
+				hiddenByCTX = true
+			end
+		elseif hiddenByCTX then
+			hiddenByCTX = false
+			-- Not while searching: the game keeps it hidden then.
+			local search = panel.SearchBox
+			if not (search and search.HasText and search:HasText()) then button:Show() end
+		end
+	end)
+	button:HookScript("OnShow", function(self)
+		if onOwnPage then
+			self:Hide()
+			hiddenByCTX = true
+		end
+	end)
+end
+
 ns.Listen("DB_READY", function()
 	if category then return end
 	BuildRoot()
-	BuildProfiles()
+	profilesCategory = ns.Profiles and ns.Profiles.Build(category)
 	Settings.RegisterAddOnCategory(category)
 	HideBareTooltips()
+	HideDefaultsButton()
 end)
 
 -- A profile change (nil) changes everything; CTX's own changes from this page are already shown.
 ns.Listen("SETTINGS_CHANGED", function(what)
-	if what == nil then RefreshSoon() end
+	if what == nil then RefreshSoon() RefreshIgnoreWindow() end
 	if what == nil or what == "iconZoom" then UpdateExample() end
 end)
 
@@ -1092,8 +869,5 @@ ns.Listen("GAME_SETTING_CHANGED", RefreshSoon)
 -- left open; its CTX controls refuse changes until combat ends.
 ns.Listen("COMBAT", function(inCombat)
 	if not inCombat then return end
-	for _, name in ipairs(popups) do
-		StaticPopup_Hide(name)
-	end
-	if msbtWindow then msbtWindow:Hide() end
+	if ignoreWindow then ignoreWindow:Hide() end
 end)

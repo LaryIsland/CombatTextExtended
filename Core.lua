@@ -35,16 +35,49 @@ function ns.Present(value)
 	return ns.IsSecret(value) or value ~= nil
 end
 
+-- A Font object. The game makes each one a global by its name, where other addons could find it; CTX's are no use to
+-- them, least of all those that show only numbers (Digits.lua).
+function ns.NewFont(name)
+	name = addonName .. name
+	local font = CreateFont(name)
+	_G[name] = nil
+	return font
+end
+
+-- A spell ID that can be kept and used as a table key: a readable positive number (or text of one), else nil.
+-- Secret first: tonumber never sees a hidden value.
+function ns.SpellID(id)
+	if ns.IsSecret(id) then return nil end
+	id = tonumber(id)
+	if not id or id <= 0 then return nil end
+	return id
+end
+
+-- A spell from what the player typed: its ID or its name. Returns its ID, or nil when the game doesn't know it.
+function ns.ResolveSpell(text)
+	text = type(text) == "string" and strtrim(text) or ""
+	if text == "" then return nil end
+	local info = C_Spell.GetSpellInfo(tonumber(text) or text)
+	return ns.SpellID(info and ns.Readable(info.spellID))
+end
+
 -- Errors and events --------------------------------------------------------------------------------------------------
 
 -- Errors keep the stack they happened on.
 local function WithStack(err)
 	return tostring(err) .. (debugstack and ("\n" .. debugstack(2)) or "")
 end
-ns.WithStack = WithStack
 
+-- Each place and message is reported once a session: a fault in the router would otherwise report for every line of
+-- combat text.
+ns.errorCounts = {}
 function ns.ReportError(where, err)
-	geterrorhandler()(addonName .. " (" .. tostring(where) .. "): " .. tostring(err))
+	local text = tostring(err)
+	local key = tostring(where) .. ": " .. (text:match("^[^\n]*") or text)
+	local count = (ns.errorCounts[key] or 0) + 1
+	ns.errorCounts[key] = count
+	if count > 1 then return end
+	geterrorhandler()(addonName .. " (" .. tostring(where) .. "): " .. text)
 end
 
 -- Calls fn safely, reporting any error with where it happened.
@@ -54,15 +87,18 @@ function ns.SafeCall(where, fn, ...)
 	return ok
 end
 
+-- Calls every handler in the list, each safely, so one failing doesn't stop the rest.
+local function CallAll(handlers, where, ...)
+	for i = 1, #handlers do
+		ns.SafeCall(where, handlers[i], ...)
+	end
+end
+
 local events, unitEvents = {}, {}
 local eventFrame = CreateFrame("Frame")
 eventFrame:SetScript("OnEvent", function(_, event, ...)
 	local handlers = events[event]
-	if not handlers then return end
-	for i = 1, #handlers do
-		local ok, err = xpcall(handlers[i], WithStack, ...)
-		if not ok then ns.ReportError(event, err) end
-	end
+	if handlers then CallAll(handlers, event, ...) end
 end)
 
 -- Calls handler(...) on every `event`. Any number of modules can listen to the same event.
@@ -83,10 +119,7 @@ function ns.OnUnit(event, unit, handler)
 		entry = { handlers = {}, frame = CreateFrame("Frame") }
 		unitEvents[key] = entry
 		entry.frame:SetScript("OnEvent", function(_, _, ...)
-			for i = 1, #entry.handlers do
-				local ok, err = xpcall(entry.handlers[i], WithStack, ...)
-				if not ok then ns.ReportError(event, err) end
-			end
+			CallAll(entry.handlers, event, ...)
 		end)
 		entry.frame:RegisterUnitEvent(event, unit)
 	end
@@ -104,21 +137,55 @@ end
 
 function ns.Fire(name, ...)
 	local handlers = listeners[name]
-	if not handlers then return end
-	for i = 1, #handlers do
-		local ok, err = xpcall(handlers[i], WithStack, ...)
-		if not ok then ns.ReportError(name, err) end
-	end
+	if handlers then CallAll(handlers, name, ...) end
 end
 
+-- Small shared pieces ------------------------------------------------------------------------------------------------
+
+-- A deep copy of a table (Blizzard's CopyTable); anything else is returned as it is.
+function ns.Copy(value)
+	if type(value) ~= "table" then return value end
+	return CopyTable(value)
+end
+
+-- A colour as a table (the form saved settings hold colours in).
+function ns.RGB(r, g, b)
+	return { r = r, g = g, b = b }
+end
+
+-- The longest name a profile or an area may have, as Better Personal Resource Display allows.
+ns.NAME_LETTERS = 32
+
+-- The game's question mark icon, for a spell or item whose own icon isn't known.
+ns.QUESTION_MARK_ICON = 134400
+
 -- Chat lines for the player have no addon prefix, so they're easy to skim.
+function ns.Print(text)
+	DEFAULT_CHAT_FRAME:AddMessage(text)
+end
+
+function ns.InCombat()
+	return InCombatLockdown() == true
+end
+
+-- Refusals go where the game puts its own: the red error text at the top of the screen.
+function ns.Refuse(text)
+	UIErrorsFrame:AddExternalErrorMessage(text)
+end
+
+-- True (after saying so) when in combat, where CTX's settings refuse every change (Notes/Architecture.md).
+function ns.RefuseInCombat()
+	if not ns.InCombat() then return false end
+	ns.Refuse(ERR_NOT_IN_COMBAT or ns.L.EDITMODE_IN_COMBAT)
+	return true
+end
+
 -- Edit Mode's slider rows show the value to the right of the slider; CTX's (the areas' dialog and the Event Types
 -- popup) put it between the name and the slider, so the slider ends where the dropdowns do. controlWidth: the
 -- dropdowns' width, which the value and the slider share. Safe to call again.
 local SLIDER_VALUE_WIDTH = 38
 local SLIDER_REACH = 2 -- the slider's arrow art stops short of its frame, so it reaches this far past the dropdowns
 local LABEL_GAP = 5 -- Edit Mode's gap between a row's name and its control
-ns.SLIDER_VALUE_WIDTH = SLIDER_VALUE_WIDTH
 function ns.ValueBeforeSlider(row, controlWidth)
 	local slider = row.Slider
 	local value = slider and slider.RightText
@@ -141,14 +208,6 @@ function ns.TuckBackground(border)
 	background:ClearAllPoints()
 	background:SetPoint("TOPLEFT", BACKGROUND_INSET, -BACKGROUND_INSET)
 	background:SetPoint("BOTTOMRIGHT", -BACKGROUND_INSET, BACKGROUND_INSET)
-end
-
-function ns.Print(text)
-	DEFAULT_CHAT_FRAME:AddMessage(text)
-end
-
-function ns.InCombat()
-	return InCombatLockdown() == true
 end
 
 -- The game's own settings ---------------------------------------------------------------------------------------------
@@ -188,19 +247,57 @@ function ns.GameSettingLabel(name)
 	return type(label) == "string" and label or nil
 end
 
+-- The game's switches for an event type (Catalogue.lua's gameSettings, or its one gameSetting), or nil when Blizzard
+-- always shows it.
+function ns.GameSettingsOf(def)
+	if def.gameSettings then return def.gameSettings end
+	if def.gameSetting then return { def.gameSetting } end
+	return nil
+end
+
+-- Whether the game's own switches let an event type show: a type behind several (power gains) shows when any is on.
+function ns.GameShows(def)
+	local cvars = ns.GameSettingsOf(def)
+	if not cvars then return true end
+	for _, cvar in ipairs(cvars) do
+		if ns.GameSetting(cvar) then return true end
+	end
+	return false
+end
+
+-- Outgoing Text (Outgoing.lua), off until the player turns it on.
+function ns.OutgoingOn()
+	return ns.global ~= nil and ns.global.outgoingText == true
+end
+
+-- Whether an event type can show at all: the game's switches let it, and for outgoing types Outgoing Text is on and can
+-- show it in the game's language.
+function ns.CanShow(def)
+	if def.group == "outgoing" and not ns.OutgoingOn() or def.unmatched and not ns.Digits.FITS then return false end
+	return ns.GameShows(def)
+end
+
+-- GAME_SETTING_CHANGED, once a change: CTX's own SetCVar is followed by the game's CVAR_UPDATE too (if the game sends
+-- it for addon changes), so a setting's raw value is remembered when told and a repeat of the same value is dropped.
+-- Raw, not true or false: some settings aren't switches (floatingCombatTextFloatMode_v2 is 1 or 2).
+local toldValue = {}
+local function GameSettingChanged(name)
+	cvarCache[name] = nil
+	local value = C_CVar.GetCVar(name)
+	if value ~= nil and toldValue[name] == value then return end
+	toldValue[name] = value
+	ns.Fire("GAME_SETTING_CHANGED", name)
+end
+
 -- Changes one of the game's settings. Only ever called because the player clicked something that says it changes the
 -- game's own setting.
 function ns.SetGameSetting(name, on)
 	C_CVar.SetCVar(name, on and "1" or "0")
-	cvarCache[name] = nil
-	ns.Fire("GAME_SETTING_CHANGED", name)
+	GameSettingChanged(name)
 end
 
 ns.On("CVAR_UPDATE", function(name)
-	if type(name) == "string" then
-		cvarCache[name] = nil
-		ns.Fire("GAME_SETTING_CHANGED", name)
-	end
+	if type(name) == "string" then GameSettingChanged(name) end
 end)
 
 -- Saved settings ------------------------------------------------------------------------------------------------------
@@ -210,7 +307,7 @@ end)
 -- written into the profile from ns.DEFAULT_AREAS whenever a profile has none (a new or reset profile).
 --   ns.db       the AceDB object
 --   ns.profile  the current profile
---   ns.global   account-wide: the default profile for new characters, the probe's findings
+--   ns.global   account-wide: the default profile for new characters, Outgoing Text's switch
 
 local function EnsureAreas()
 	local profile = ns.profile
@@ -239,7 +336,7 @@ ns.On("ADDON_LOADED", function(name)
 	local defaultProfile = type(saved) == "table" and type(saved.global) == "table" and saved.global.defaultProfile
 	local db = LibStub("AceDB-3.0"):New("CombatTextExtendedDB", {
 		profile = ns.PROFILE_DEFAULTS,
-		global = { defaultProfile = "Default", fctPromptAfter = 0, probe = {} },
+		global = { defaultProfile = "Default", fctPromptAfter = 0, outgoingText = false },
 	}, type(defaultProfile) == "string" and defaultProfile or true)
 	ns.db = db
 	ns.global = db.global

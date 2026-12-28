@@ -103,6 +103,12 @@ end
 
 -- Whether a font or sound value can be used as it is now: false (the game's font, no sound) always can; a shared one
 -- only while its addon has registered it. Presets use this to pick MSBT's font and sounds only when they're there.
+-- The value when this game has it, else false (the game's default): for presets and imports, which may name media
+-- another addon shares.
+function Media.Usable(kind, value)
+	return Media.Has(kind, value) and value or false
+end
+
 function Media.Has(kind, value)
 	if value == false or value == nil then return true end
 	if kind == "sound" and GameKit(value) then return true end

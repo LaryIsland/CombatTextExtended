@@ -30,15 +30,6 @@ end
 local hidden = false       -- what CTX wants: Blizzard's frame at alpha 0
 local settingAlpha = false -- our own SetAlpha call, so the post-hook doesn't answer it
 
-local function WantHidden()
-	local profile = ns.profile
-	if not profile then return false end
-	if ns.Router and ns.Router.Active then
-		return ns.Router.Active() == true
-	end
-	return profile.enabled == true and ns.GameSetting(SETTING)
-end
-
 local function SetFrameAlpha(alpha)
 	settingAlpha = true
 	CombatText:SetAlpha(alpha)
@@ -48,7 +39,8 @@ end
 -- Alpha 1 is only given back when CTX had taken it away, so an alpha some other addon set isn't overwritten.
 function Blizzard.ApplyAlpha()
 	if not hooked then return end
-	if WantHidden() then
+	-- Hidden exactly while CTX shows text in its place.
+	if ns.Router.Active() then
 		hidden = true
 		SetFrameAlpha(0)
 	elseif hidden then
@@ -93,29 +85,35 @@ local MADE_BY_BLIZZARD = {
 	RUNE_POWER_UPDATE = "RUNE",
 }
 
--- The message type for an event Blizzard's frame handled, or nil for events CTX doesn't show and for a type the
--- client hides.
+-- The message type for an event Blizzard's frame handled, or nil for events CTX doesn't show, a type the client
+-- hides, and events Blizzard makes no message from (so a message another addon gave its frame isn't taken as theirs).
 local function FeedType(event, arg1, arg2)
 	if event == "COMBAT_TEXT_UPDATE" then
 		if ns.IsSecret(arg1) or type(arg1) ~= "string" then return nil end
 		return arg1
-	elseif event == "UNIT_POWER_UPDATE" then
-		-- Low mana; or combo points, where Blizzard makes those from this event (Classic's CombatTextUtil. Forever's
-		-- Mainline override makes nothing, CombatTextUtilOverrides.lua:1-4).
-		if ns.Readable(arg2) == "COMBO_POINTS" then return "COMBO_POINTS" end
-		return "MANA_LOW"
+	elseif event == "UNIT_HEALTH" or event == "UNIT_POWER_UPDATE" then
+		-- Blizzard's frame hears these for every unit but makes a message only for its own (CombatText.lua:61-93).
+		local unit = ns.Readable(arg1)
+		if unit == nil or unit ~= (CombatText.unit or "player") then return nil end
+		-- Low mana; a combo point update makes nothing, as Forever's Mainline override drops it
+		-- (CombatTextUtilOverrides.lua:1-4).
+		if event == "UNIT_POWER_UPDATE" then
+			if ns.Readable(arg2) == "COMBO_POINTS" then return nil end
+			return "MANA_LOW"
+		end
 	end
 	return MADE_BY_BLIZZARD[event]
 end
 
 -- A power gain Blizzard showed as combo points: by its power token when that can be read, else by the colour Blizzard
--- gave it (PowerBarColor.COMBO_POINTS, which no other power gain on Forever uses). Both are only compared.
+-- gave it (PowerBarColor.COMBO_POINTS, which no other power gain on Forever uses). Both are only compared. nil when
+-- neither can be read.
 local function IsComboPoints(token, r, g, b)
 	token = ns.Readable(token)
 	if type(token) == "string" then return token == "COMBO_POINTS" end
 	local color = PowerBarColor and PowerBarColor.COMBO_POINTS
 	r, g, b = ns.Readable(r), ns.Readable(g), ns.Readable(b)
-	if not (color and type(r) == "number" and type(g) == "number" and type(b) == "number") then return false end
+	if not (color and type(r) == "number" and type(g) == "number" and type(b) == "number") then return nil end
 	return math.abs(r - color.r) < 0.01 and math.abs(g - color.g) < 0.01 and math.abs(b - color.b) < 0.01
 end
 
@@ -130,30 +128,28 @@ local function ReadCombo()
 	return nil
 end
 
-local watcher = CreateFrame("Frame")
-watcher:SetScript("OnEvent", function()
+ns.OnUnit("UNIT_POWER_UPDATE", "player", function(_, token)
+	-- Only combo points (or a power that can't be read), not every mana, rage or energy tick.
+	local readable = ns.Readable(token)
+	if readable ~= nil and readable ~= "COMBO_POINTS" then return end
 	local n = ReadCombo()
 	if n and comboCount and n > comboCount then comboRoseAt = GetTime() end
 	if n then comboCount = n end
 end)
-pcall(watcher.RegisterUnitEvent, watcher, "UNIT_POWER_UPDATE", "player")
-
-local function NoBrackets()
-	return ns.profile and ns.profile.noBrackets == true
-end
 
 -- A power gain whose kind can't be told now (its token hidden), with Remove < > on: a frame later, once the game has
 -- counted it in, it's combo points if they've just gone up (passed on with the readable total as its value), else a
--- power gain as it came.
-local function RouteLater(router, feedType, message, r, g, b, displayType, isStaggered, data, arg3, arg4, before)
+-- power gain as it came. combo: what its colour said (nil when it couldn't be read); a gain whose colour says it isn't
+-- combo points (energy landing with a combo point) stays a power gain.
+local function RouteLater(feedType, message, r, g, b, displayType, isStaggered, data, arg3, arg4, before, combo)
 	C_Timer.After(0, function()
 		local n = ReadCombo()
 		local rose = (n and before and n > before) or (GetTime() - comboRoseAt < COMBO_WINDOW)
-		if rose and n then
-			ns.SafeCall("Blizzard message", router.FromBlizzard, "COMBO_POINTS", message, r, g, b, displayType,
+		if combo ~= false and rose and n then
+			ns.SafeCall("Blizzard message", ns.Router.FromBlizzard, "COMBO_POINTS", message, r, g, b, displayType,
 				isStaggered, n, arg3, arg4)
 		else
-			ns.SafeCall("Blizzard message", router.FromBlizzard, feedType, message, r, g, b, displayType,
+			ns.SafeCall("Blizzard message", ns.Router.FromBlizzard, feedType, message, r, g, b, displayType,
 				isStaggered, data, arg3, arg4)
 		end
 	end)
@@ -164,28 +160,23 @@ local function OnBlizzardEvent(_, event, arg1, arg2)
 	local message, r, g, b, displayType, isStaggered = pMessage, pR, pG, pB, pDisplayType, pStaggered
 	Forget()
 	local feedType = FeedType(event, arg1, arg2)
-	if not feedType then return end
-	local router = ns.Router
-	if not (router and router.FromBlizzard) or (router.Active and not router.Active()) then return end
+	if not feedType or not ns.Router.Active() then return end
 	local data, arg3, arg4
 	if event == "COMBAT_TEXT_UPDATE" then
 		-- Still the event Blizzard just handled. The values may be secret; they're only passed on.
 		data, arg3, arg4 = C_CombatText.GetCurrentEventInfo()
 		if feedType == "ENERGIZE" or feedType == "PERIODIC_ENERGIZE" then
-			local token = ns.Readable(arg3)
-			if type(token) ~= "string" and not IsComboPoints(arg3, r, g, b) and NoBrackets() then
-				-- Hidden: which power it was is worked out a frame later (only needed for Remove < >).
-				RouteLater(router, feedType, message, r, g, b, displayType, isStaggered, data, arg3, arg4, ReadCombo())
-				return
-			end
-			if token == "COMBO_POINTS" or IsComboPoints(arg3, r, g, b) then
-				-- Known: the total is read a frame later too, once the game has counted the gain in.
-				RouteLater(router, feedType, message, r, g, b, displayType, isStaggered, data, arg3, arg4, ReadCombo())
+			-- Combo points: their total is read a frame later, once the game has counted the gain in. A power hidden
+			-- with Remove < > on: which power it was is worked out a frame later too (only Remove < > needs it).
+			local hiddenPower = type(ns.Readable(arg3)) ~= "string" and ns.Router.NoBrackets()
+			local combo = IsComboPoints(arg3, r, g, b)
+			if combo or hiddenPower then
+				RouteLater(feedType, message, r, g, b, displayType, isStaggered, data, arg3, arg4, ReadCombo(), combo)
 				return
 			end
 		end
 	end
-	ns.SafeCall("Blizzard message", router.FromBlizzard, feedType, message, r, g, b, displayType, isStaggered,
+	ns.SafeCall("Blizzard message", ns.Router.FromBlizzard, feedType, message, r, g, b, displayType, isStaggered,
 		data, arg3, arg4)
 end
 
@@ -213,20 +204,8 @@ local function Hook()
 end
 
 ns.Listen("DB_READY", function()
-	if EventUtil and EventUtil.ContinueOnAddOnLoaded then
-		EventUtil.ContinueOnAddOnLoaded(BLIZZARD_ADDON, function()
-			ns.SafeCall("Blizzard hook", Hook)
-		end)
-		return
-	end
-	-- Without Blizzard's helper: the same thing by hand.
-	local _, loaded = C_AddOns.IsAddOnLoaded(BLIZZARD_ADDON)
-	if loaded then
-		Hook()
-		return
-	end
-	ns.On("ADDON_LOADED", function(name)
-		if name == BLIZZARD_ADDON then Hook() end
+	EventUtil.ContinueOnAddOnLoaded(BLIZZARD_ADDON, function()
+		ns.SafeCall("Blizzard hook", Hook)
 	end)
 end)
 

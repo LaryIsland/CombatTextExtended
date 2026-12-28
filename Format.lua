@@ -11,7 +11,7 @@ local addonName, ns = ...
 local Format = {}
 ns.Format = Format
 
-local CODES = { a = true, n = true, s = true, p = true, r = true, e = true, t = true }
+local CODES = { a = true, n = true, s = true, p = true, r = true, e = true, t = true, m = true }
 -- Codes that are amounts, so they take the number format.
 local AMOUNTS = { a = true, r = true, t = true }
 -- One table per code, shared by every template, so pieces cost nothing per line.
@@ -41,7 +41,7 @@ function Format.Pieces(template)
 		if #literal > 0 then
 			local text = table.concat(literal)
 			if text ~= "" then pieces[#pieces + 1] = text end
-			for i = #literal, 1, -1 do literal[i] = nil end
+			table.wipe(literal)
 		end
 	end
 

@@ -4,9 +4,10 @@
 ## Version: @project-version@
 ## Notes: The game's combat text in areas you move and set up in Edit Mode
 ## Category: User Interface
-## IconTexture: Interface\Icons\Spell_Holy_InnerFire
+## IconTexture: Interface\Icons\ability_shaman_echooftheelements
 ## SavedVariables: CombatTextExtendedDB
 ## OptionalDeps: LibSharedMedia-3.0
+## X-Curse-Project-ID: 1752084
 
 embeds.xml
 Locales\enUS.lua
@@ -15,24 +16,32 @@ Core.lua
 Catalogue.lua
 Presets.lua
 Media.lua
+Digits.lua
 MSBTImport.lua
 # Drawing text in areas with Blizzard's own combat text code (4.1, 4.6).
 Format.lua
 Styles.lua
 Areas.lua
 Router.lua
-# Where text comes from: Blizzard's own messages, cooldowns, triggers, chat (3, 4.4, 4.5, 4.9).
+# Where text comes from: Blizzard's own messages, cooldowns, triggers, chat, the player's hits (3, 4.3 to 4.5, 4.9).
 Blizzard.lua
 Cooldowns.lua
 Triggers.lua
 Notifications.lua
+Outgoing.lua
+OutgoingMatched.lua
 # Settings: Edit Mode for areas, the Event Types popup, Options > AddOns (4.2, 4.8).
 EditMode.lua
 EventTypes.lua
 Options.lua
+Profiles.lua
 Commands.lua
 TestMode.lua
 #@do-not-package@
-# The beta checks probe (/ctx probe), for development only (design document 5).
+# The beta checks probe (/ctx probe), the outgoing hits probe (/ctx probe outgoing) and the languages probe (/ctx probe
+# languages), for development only (design document 5).
 Probe.lua
+OutgoingProbe.lua
+LanguageLines.lua
+LanguageProbe.lua
 #@end-do-not-package@

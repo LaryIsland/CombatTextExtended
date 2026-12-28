@@ -17,6 +17,7 @@ local FRAME_NAME = "CombatTextExtendedEventTypes"
 local ADD_POPUP = "COMBATTEXTEXTENDED_ADD_TRIGGER"
 local DELETE_POPUP = "COMBATTEXTEXTENDED_DELETE_TRIGGER"
 local TRIGGERS = "triggers" -- the triggers' page, after the groups
+local OUTGOING = "outgoing"
 
 -- Edit Mode's own measurements (Blizzard_EditMode/Shared/EditModeTemplates.xml and EditModeDialogs.xml), with rows
 -- ending where the dropdowns do, as in the areas' dialogs (EditMode.lua).
@@ -39,12 +40,7 @@ local FLAGS_GAP = 24 -- between Show's box and Sticky's name, on the row they sh
 local PREVIEW_SPILL = 12 -- how far the preview's text may reach past the rows on each side, short of the border
 local SIZE_MIN, SIZE_MAX = -20, 20 -- the text size offset from the area's
 local MIXED_MARK = "\226\128\147" -- an en dash: the ticked events differ here (checkboxes, dropdowns, slider, text)
-local QUESTION_MARK = 134400
-
--- What a trigger the player adds starts as (Triggers.Add), for its Reset To Default.
-local NEW_TRIGGER = {
-	enabled = true, message = false, color = { r = 1, g = 1, b = 0 }, sound = false, area = false, sticky = true,
-}
+local QUESTION_MARK = ns.QUESTION_MARK_ICON
 
 local OUTLINES = {
 	{ value = false, text = L.POPUP_DEFAULT },
@@ -55,14 +51,15 @@ local OUTLINES = {
 
 local frame
 local rows = {}
+--@do-not-package@
 EventTypes.rows = rows -- for the test harness, which works the popup through its rows
+--@end-do-not-package@
 local page                 -- a group key, or TRIGGERS
 local selected = {}        -- per page: a set of ticked type keys, or (triggers) the trigger's settings table
 local showAllClasses = false
 local refreshQueued = false
 
 -- Data from the other modules ------------------------------------------------------------------------------------------
--- Every other module is called at run time and checked first.
 
 -- r, g, b and the opacity (1 when it has none).
 local function RGB(color)
@@ -70,16 +67,11 @@ local function RGB(color)
 	return color.r or color[1] or 1, color.g or color[2] or 1, color.b or color[3] or 1, color.a or 1
 end
 
-local function Copy(value)
-	if type(value) ~= "table" then return value end
-	local copy = {}
-	for key, each in pairs(value) do copy[key] = Copy(each) end
-	return copy
-end
+local Copy = ns.Copy
 
 local function Pages()
 	local list = {}
-	for _, group in ipairs(ns.GROUPS or {}) do
+	for _, group in ipairs(ns.GROUPS) do
 		list[#list + 1] = { key = group.key, label = group.label }
 	end
 	list[#list + 1] = { key = TRIGGERS, label = L.POPUP_PAGE_TRIGGERS }
@@ -95,36 +87,21 @@ end
 
 local function TypesOf(groupKey)
 	local list = {}
-	for _, def in ipairs(ns.TYPES or {}) do
+	for _, def in ipairs(ns.TYPES) do
 		if def.group == groupKey then list[#list + 1] = def end
 	end
 	return list
 end
 
-local function TypeDef(key) return ns.TYPE and ns.TYPE[key] end
+local function TypeDef(key) return ns.TYPE[key] end
 
-local function TypeSettings(key)
-	if ns.Router and ns.Router.TypeSettings then return ns.Router.TypeSettings(key) end
-	return ns.profile and ns.profile.types and ns.profile.types[key]
-end
+local TypeSettings = ns.Router.TypeSettings
 
 local function TypeDefaults(key)
-	local defaults = ns.PROFILE_DEFAULTS and ns.PROFILE_DEFAULTS.types
-	return defaults and defaults[key]
+	return ns.PROFILE_DEFAULTS.types[key]
 end
 
-local function AreaIDs()
-	if ns.Areas and ns.Areas.Order then return ns.Areas.Order() end
-	local ids = {}
-	for id in pairs(ns.profile and ns.profile.areas or {}) do ids[#ids + 1] = id end
-	table.sort(ids)
-	return ids
-end
-
-local function AreaSettings(id)
-	if ns.Areas and ns.Areas.Settings then return ns.Areas.Settings(id) end
-	return ns.profile and ns.profile.areas and ns.profile.areas[id]
-end
+local AreaIDs, AreaSettings = ns.Areas.Order, ns.Areas.Settings
 
 local function AreaName(id)
 	local settings = AreaSettings(id)
@@ -134,19 +111,14 @@ end
 -- The area text goes to: its own if it still exists, otherwise the first (as the router does).
 local function ResolvedArea(id)
 	if id and AreaSettings(id) then return id end
-	if ns.Areas and ns.Areas.Fallback then return ns.Areas.Fallback() end
-	return AreaIDs()[1]
+	return ns.Areas.Fallback()
 end
 
 -- The game settings that switch a type off, when they do (nil when it shows). A type behind several switches (power
 -- gains) is off only when all of them are.
 local function GameSettingsOff(def)
-	local cvars = def and (def.gameSettings or (def.gameSetting and { def.gameSetting }))
-	if not cvars then return nil end
-	for _, cvar in ipairs(cvars) do
-		if ns.GameSetting(cvar) then return nil end
-	end
-	return cvars
+	if not def or ns.GameShows(def) then return nil end
+	return ns.GameSettingsOf(def)
 end
 
 -- Where the switch is in the game's options, in the game's own words ("Text on Me > Auras Gained/Lost").
@@ -158,13 +130,18 @@ local function GameSettingText(cvar)
 	return L.POPUP_GAME_SETTING_PATH:format(menu, label)
 end
 
--- A type's colour, font and outline as they'll show: its own, or the default (Blizzard's colour, the options page's
--- font and outline).
-local function TypeColor(def, settings)
-	if settings and type(settings.color) == "table" then return RGB(settings.color) end
-	return RGB(def and def.color)
+-- What keeps a type from showing, now or at times: a line, then the game's switches it means, if any. Nil for nothing.
+local function TypeNote(def)
+	if def.group == OUTGOING then
+		if def.unmatched and not ns.Digits.FITS then return L.POPUP_OUTGOING_LANGUAGE end
+		if not ns.CanShow(def) then return L.POPUP_OUTGOING_OFF end
+		return def.solo and not ns.Digits.FITS and L.POPUP_OUTGOING_SOLO or nil
+	end
+	local off = GameSettingsOff(def)
+	if off then return L.POPUP_GAME_SETTING_OFF, off end
 end
 
+-- Whether a type's text stays in place: its own setting, or as Blizzard shows it.
 local function TypeSticky(def, settings)
 	local sticky = settings and settings.sticky
 	if sticky == "always" then return true end
@@ -176,7 +153,7 @@ end
 local function FontPath(font)
 	if font == false or font == nil then font = (ns.profile or {}).font end
 	if not font or font == "game" then return nil end
-	return ns.Media and ns.Media.FontPath and ns.Media.FontPath(font) or nil
+	return ns.Media.FontPath(font)
 end
 
 local function Outline(outline)
@@ -187,8 +164,7 @@ end
 
 -- Triggers: ns.Triggers.List gives { key or index, settings, def, builtin } for each.
 local function TriggerList()
-	if not (ns.Triggers and ns.Triggers.List) then return {} end
-	return ns.Triggers.List(showAllClasses) or {}
+	return ns.Triggers.List(showAllClasses)
 end
 
 local function Known(spellID)
@@ -220,7 +196,7 @@ local function SpellIcon(id)
 end
 
 local function KindLabel(kind)
-	for _, each in ipairs(ns.TRIGGER_KINDS or {}) do
+	for _, each in ipairs(ns.TRIGGER_KINDS) do
 		if each.key == kind then return each.label end
 	end
 	return kind
@@ -228,29 +204,19 @@ end
 
 -- The text a trigger shows when the player hasn't written one, as Triggers.lua makes it.
 local function TriggerDefaultMessage(entry)
-	return L.TRIGGERS_MESSAGE:format(SpellName(TriggerSpell(entry)))
+	return ns.Triggers.MessageFor(nil, SpellName(TriggerSpell(entry)))
 end
 
 local function TriggerMessage(entry)
-	local message = entry.settings and entry.settings.message
-	if type(message) == "string" and message ~= "" then return message end
-	return TriggerDefaultMessage(entry)
+	return ns.Triggers.MessageFor(entry.settings, SpellName(TriggerSpell(entry)))
 end
 
--- A spell from what the player typed: its ID or its name.
-local function ResolveSpell(text)
-	text = type(text) == "string" and text:match("^%s*(.-)%s*$") or ""
-	if text == "" then return nil end
-	local info = C_Spell.GetSpellInfo(tonumber(text) or text)
-	local id = info and ns.Readable(info.spellID)
-	if type(id) == "number" then return id end
-	return nil
-end
+local ResolveSpell = ns.ResolveSpell
 
 -- The codes a type's template can use, with what each is ("%a amount, %r amount blocked...").
 local function CodesText(def)
 	local labels = {}
-	for _, each in ipairs(ns.TEMPLATE_CODES or {}) do labels[each.code] = each.label end
+	for _, each in ipairs(ns.TEMPLATE_CODES) do labels[each.code] = each.label end
 	local parts = {}
 	for _, code in ipairs(def.codes or {}) do
 		parts[#parts + 1] = "%" .. code .. " " .. (labels[code] or "")
@@ -261,12 +227,12 @@ end
 -- A block, absorb or resist's two wordings in Blizzard's messages (full, partial with the damage taken). The player's
 -- text is used for one of them (Router.lua FitsForm), so its grey text shows both.
 local function TwoForms(def)
-	return def and def.partialTemplate and def.gameSetting == "floatingCombatTextDamageReduction_v2"
+	return def and def.partialTemplate and def.gameSetting == ns.REDUCTION_SETTING
 end
 
 -- With the Remove < > option, as the text shows (Router.Wording).
 local function DefaultWording(def)
-	local Wording = ns.Router and ns.Router.Wording or function(text) return text end
+	local Wording = ns.Router.Wording
 	if TwoForms(def) then return L.POPUP_TEXT_TWO_FORMS:format(Wording(def.template), Wording(def.partialTemplate)) end
 	return def and Wording(def.template) or false
 end
@@ -361,11 +327,7 @@ local function RefreshSoon()
 end
 
 local function TriggersChanged()
-	if ns.Triggers and ns.Triggers.Changed then
-		ns.Triggers.Changed()
-	else
-		ns.Fire("TRIGGERS_CHANGED")
-	end
+	ns.Triggers.Changed()
 	RefreshSoon()
 end
 
@@ -409,7 +371,8 @@ local function DropdownRow(index, label, generator)
 	row:SetScript("OnLeave", RowLeave)
 	row.Dropdown:HookScript("OnEnter", function() RowEnter(row) end)
 	row.Dropdown:HookScript("OnLeave", RowLeave)
-	row.Dropdown:SetupMenu(function(_, root) generator(root) end)
+	-- Blizzard's SetupMenu builds the menu at once, before Open has picked a page; Refresh builds it again then.
+	row.Dropdown:SetupMenu(function(_, root) if page then generator(root) end end)
 	return row
 end
 
@@ -519,7 +482,13 @@ end
 
 -- Blizzard's Edit Mode has no colour row; this is built the way LibEditMode builds its own, from the same label and
 -- the game's colour swatch.
-local function ColourRow(index, label, get, set, reset)
+-- The colour picker while it's open for this popup (nil otherwise): see ColourRow.
+local picking
+local pickerHooked = false
+
+-- open() returns the colour to start from and the targets: a list of settings tables, each with its colour before
+-- the picker opened; changed() is called after a write.
+local function ColourRow(index, label, open, changed, reset)
 	local row = CreateFrame("Frame", nil, frame.Settings, "ResizeLayoutFrame")
 	row.layoutIndex = index
 	row.fixedHeight = ROW_HEIGHT
@@ -537,17 +506,48 @@ local function ColourRow(index, label, get, set, reset)
 			reset()
 			return
 		end
-		-- The game's full colour picker, with its opacity slider.
-		local r, g, b, a = get()
+		-- The game's full colour picker, with its opacity slider. It acts on the events (or trigger) it was opened for,
+		-- even if the selection changes while it's open. The game's picker calls back as it opens, twice for each move
+		-- (colour and opacity) and on clicking away, so only a real change is written, and cancelling puts each
+		-- target's own colour back (false: Blizzard's), not the first one's.
+		if ns.RefuseInCombat() then return end
+		local r, g, b, a, targets = open()
 		a = a or 1
+		local session = {}
 		local function Picked()
+			if picking ~= session then return end
 			local pr, pg, pb = ColorPickerFrame:GetColorRGB()
-			set(pr, pg, pb, ColorPickerFrame:GetColorAlpha())
+			local pa = ColorPickerFrame:GetColorAlpha()
+			if math.abs(pr - r) < 0.002 and math.abs(pg - g) < 0.002 and math.abs(pb - b) < 0.002
+				and math.abs(pa - a) < 0.002 and not session.wrote then
+				return
+			end
+			if ns.InCombat() then return end
+			session.wrote = true
+			-- Opacity is kept only when it's below full, so a plain colour stays { r, g, b }.
+			local alpha = type(pa) == "number" and pa < 0.995 and pa or nil
+			for _, target in ipairs(targets) do
+				target.settings.color = { r = pr, g = pg, b = pb, a = alpha }
+			end
+			changed(targets)
+		end
+		local function Cancelled()
+			if picking ~= session then return end
+			picking = nil
+			if not session.wrote then return end
+			for _, target in ipairs(targets) do target.settings.color = Copy(target.before) end
+			changed(targets)
+		end
+		picking = session
+		session.cancel = Cancelled
+		-- Okay, Cancel and clicking away all hide the picker (after its cancel call), which ends the session.
+		if not pickerHooked then
+			pickerHooked = true
+			ColorPickerFrame:HookScript("OnHide", function() picking = nil end)
 		end
 		ColorPickerFrame:SetupColorPickerAndShow({
 			r = r, g = g, b = b, opacity = a, hasOpacity = true,
-			swatchFunc = Picked, opacityFunc = Picked,
-			cancelFunc = function() set(r, g, b, a) end,
+			swatchFunc = Picked, opacityFunc = Picked, cancelFunc = Cancelled,
 		})
 	end)
 	swatch:SetScript("OnEnter", function() RowEnter(row) end)
@@ -679,6 +679,11 @@ end
 
 -- Trigger settings ---------------------------------------------------------------------------------------------------
 
+-- What a trigger's Reset To Default goes back to: a built-in's defaults, or what a new one of the player's starts as.
+local function TriggerDefaults(entry)
+	return entry.builtin and ns.PROFILE_DEFAULTS.triggers.builtin[entry.key] or ns.Triggers.NEW_SETTINGS
+end
+
 local function CurrentTrigger()
 	if page ~= TRIGGERS then return nil end
 	return (SelectedTrigger())
@@ -694,11 +699,7 @@ end
 local function ResetTrigger()
 	local entry = CurrentTrigger()
 	if not entry then return end
-	local defaults = NEW_TRIGGER
-	if entry.builtin then
-		local builtin = ns.PROFILE_DEFAULTS and ns.PROFILE_DEFAULTS.triggers and ns.PROFILE_DEFAULTS.triggers.builtin
-		defaults = builtin and builtin[entry.key] or NEW_TRIGGER
-	end
+	local defaults = TriggerDefaults(entry)
 	for field, value in pairs(defaults) do entry.settings[field] = Copy(value) end
 	TriggersChanged()
 end
@@ -708,10 +709,11 @@ end
 local function AddFrom(editBox, kind)
 	local id = ResolveSpell(editBox:GetText())
 	if not id then
-		UIErrorsFrame:AddExternalErrorMessage(L.POPUP_SPELL_UNKNOWN)
+		ns.Refuse(L.POPUP_SPELL_UNKNOWN)
 		return false
 	end
-	local settings = ns.Triggers and ns.Triggers.Add and ns.Triggers.Add(kind, id)
+	if ns.RefuseInCombat() then return false end
+	local settings = ns.Triggers.Add(kind, id)
 	if not settings then return false end
 	page = TRIGGERS
 	selected[TRIGGERS] = settings
@@ -747,7 +749,8 @@ StaticPopupDialogs[DELETE_POPUP] = {
 	button1 = DELETE,
 	button2 = CANCEL,
 	OnAccept = function(_, settings)
-		if ns.Triggers and ns.Triggers.Remove then ns.Triggers.Remove(settings) end
+		if ns.RefuseInCombat() then return end
+		ns.Triggers.Remove(settings)
 		selected[TRIGGERS] = nil
 		RefreshSoon()
 	end,
@@ -759,7 +762,7 @@ StaticPopupDialogs[DELETE_POPUP] = {
 
 local function AddTriggerMenu(button)
 	MenuUtil.CreateContextMenu(button, function(_, root)
-		for _, kind in ipairs(ns.TRIGGER_KINDS or {}) do
+		for _, kind in ipairs(ns.TRIGGER_KINDS) do
 			root:CreateButton(kind.label, function()
 				StaticPopup_Show(ADD_POPUP, kind.label, nil, kind.key)
 			end)
@@ -820,9 +823,9 @@ local function ItemMenu(root)
 			root:CreateDivider()
 		end
 		local settings = TypeSettings(def.key)
-		local off = GameSettingsOff(def)
+		local note, switches = TypeNote(def)
 		local text = def.label
-		if (settings and settings.enabled == false) or off then text = Dimmed(text) end
+		if (settings and settings.enabled == false) or not ns.CanShow(def) then text = Dimmed(text) end
 		local box = root:CreateCheckbox(text, function() return set[def.key] == true end, function(_, input)
 			local toggle = (input and input.buttonName == "RightButton") or IsShiftKeyDown()
 			if not toggle then
@@ -844,11 +847,13 @@ local function ItemMenu(root)
 			-- Fill the second column to the first's length, so the columns line up.
 			for _ = #types - perColumn + 1, perColumn do root:CreateSpacer() end
 		end
-		if off then
+		if note then
 			box:SetTooltip(function(tooltip)
 				GameTooltip_SetTitle(tooltip, def.label)
-				GameTooltip_AddNormalLine(tooltip, L.POPUP_GAME_SETTING_OFF, true)
-				for _, cvar in ipairs(off) do GameTooltip_AddHighlightLine(tooltip, GameSettingText(cvar)) end
+				GameTooltip_AddNormalLine(tooltip, note, true)
+				for _, cvar in ipairs(switches or {}) do
+					GameTooltip_AddHighlightLine(tooltip, GameSettingText(cvar))
+				end
 			end)
 		end
 	end
@@ -881,11 +886,11 @@ local function SoundMenu(root)
 		current = function() return Common(function(_, settings) return settings.sound or false end) end
 	end
 	root:SetScrollMode(400)
-	for _, sound in ipairs(ns.Media and ns.Media.Sounds and ns.Media.Sounds() or {}) do
+	for _, sound in ipairs(ns.Media.Sounds()) do
 		Radio(root, sound.text, sound.value, current, function(value)
 			if page == TRIGGERS then SetTrigger("sound", value) else SetType("sound", value) end
 			-- Picking a sound plays it, even with sounds turned off in the options, so it can be heard.
-			if value and ns.Media and ns.Media.Play then ns.Media.Play(value, true) end
+			if value then ns.Media.Play(value, true) end
 		end)
 	end
 end
@@ -896,7 +901,7 @@ local function FontMenu(root)
 	root:SetScrollMode(400)
 	Radio(root, L.POPUP_DEFAULT, false, current, set)
 	Radio(root, L.FONT_GAME, "game", current, set)
-	for _, font in ipairs(ns.Media and ns.Media.Fonts and ns.Media.Fonts() or {}) do
+	for _, font in ipairs(ns.Media.Fonts()) do
 		if font.value then Radio(root, font.text, font.value, current, set) end
 	end
 end
@@ -918,7 +923,7 @@ local function BuildRows()
 	rows.item:Show()
 	-- One ticked event shows its name; several, how many (or All).
 	rows.item.Dropdown:SetSelectionText(function()
-		if page == TRIGGERS then return nil end
+		if not page or page == TRIGGERS then return nil end
 		local keys = SelectedKeys()
 		if #keys == 1 then
 			local def = TypeDef(keys[1])
@@ -954,7 +959,7 @@ local function BuildRows()
 	rows.spell = EditRow(11, L.POPUP_SPELL, function(text)
 		local id = ResolveSpell(text)
 		if not id then
-			UIErrorsFrame:AddExternalErrorMessage(L.POPUP_SPELL_UNKNOWN)
+			ns.Refuse(L.POPUP_SPELL_UNKNOWN)
 			RefreshSoon()
 			return
 		end
@@ -970,25 +975,35 @@ local function BuildRows()
 
 	rows.colour = ColourRow(14, L.POPUP_COLOUR,
 		function()
+			local targets = {}
 			if page == TRIGGERS then
 				local entry = CurrentTrigger()
-				return RGB(entry and entry.settings.color)
+				if not entry then return 1, 1, 1, 1, targets end
+				targets[1] = { settings = entry.settings, before = Copy(entry.settings.color) }
+				local r, g, b, a = RGB(entry.settings.color)
+				return r, g, b, a, targets
 			end
+			ForSelected(function(key, _, settings)
+				targets[#targets + 1] = { key = key, settings = settings, before = Copy(settings.color) }
+			end)
 			-- Several ticked: the picker starts from the first one's colour.
-			local key, def, settings = CurrentType()
-			if ns.Router and ns.Router.PreviewColor and key then return ns.Router.PreviewColor(key) end
-			return TypeColor(def, settings)
+			local key = CurrentType()
+			if not key then return 1, 1, 1, 1, targets end
+			local r, g, b, a = ns.Router.PreviewColor(key)
+			return r, g, b, a, targets
 		end,
-		function(r, g, b, a)
-			-- Opacity is kept only when it's below full, so a plain colour stays { r, g, b }.
-			local color = { r = r, g = g, b = b, a = type(a) == "number" and a < 0.995 and a or nil }
-			if page == TRIGGERS then SetTrigger("color", color) else SetType("color", color) end
+		function(targets)
+			if targets[1] and targets[1].key == nil then
+				TriggersChanged()
+				return
+			end
+			for _, target in ipairs(targets) do ns.Fire("TYPES_CHANGED", target.key) end
+			RefreshSoon()
 		end,
 		function()
 			if page == TRIGGERS then
 				local entry = CurrentTrigger()
-				local defaults = entry and entry.builtin and ns.PROFILE_DEFAULTS.triggers.builtin[entry.key] or NEW_TRIGGER
-				SetTrigger("color", Copy(defaults.color))
+				if entry then SetTrigger("color", Copy(TriggerDefaults(entry).color)) end
 			else
 				SetType("color", false)
 			end
@@ -1063,6 +1078,11 @@ local function BuildTooltips()
 	rows.sticky.tooltip = function() return L.POPUP_STICKY, L.POPUP_STICKY_TIP end
 	rows.show.tooltip = function()
 		if page == TRIGGERS then return nil end
+		if page == OUTGOING then
+			local note = Common(function(def) return TypeNote(def) or false end)
+			if note then return L.POPUP_SHOW, note end
+			return nil
+		end
 		-- The game's switches that keep any ticked event from showing.
 		local lines, seen = {}, {}
 		ForSelected(function(_, def)
@@ -1164,7 +1184,7 @@ local function SetPreview(text, r, g, b, fontPath, outline, icon, size, alpha)
 		preview.Icon:SetTexture(icon)
 		preview.Icon:SetSize(size, size)
 		preview.Icon:SetPoint("RIGHT", fontString, "CENTER", -(fontString:GetUnboundedStringWidth() / 2) - PREVIEW_ICON_GAP, 0)
-		local crop = ns.Areas and ns.Areas.IconCrop and ns.Areas.IconCrop() or 0
+		local crop = ns.Areas.IconCrop()
 		preview.Icon:SetTexCoord(crop, 1 - crop, crop, 1 - crop)
 		preview.Icon:Show()
 	else
@@ -1178,17 +1198,20 @@ local function RefreshType()
 		SetPreview("", 1, 1, 1, nil, "")
 		return
 	end
-	local r, g, b, a = TypeColor(def, settings)
-	if ns.Router and ns.Router.PreviewColor then r, g, b, a = ns.Router.PreviewColor(key) end
-	SetPreview(ns.Router and ns.Router.PreviewText and ns.Router.PreviewText(key) or "", r, g, b,
-		FontPath(settings.font), Outline(settings.outline), def.own and key == "COOLDOWN" and QUESTION_MARK or nil,
-		ShownSize(settings.area, settings.sizeOffset), a)
+	local r, g, b, a = ns.Router.PreviewColor(key)
+	-- The digits fonts are only loaded while Outgoing Text is on.
+	local font = ns.OutgoingOn() and ns.Digits.For(def) or FontPath(settings.font)
+	SetPreview(ns.Router.PreviewText(key), r, g, b, font, Outline(settings.outline),
+		def.own and key == "COOLDOWN" and QUESTION_MARK or nil, ShownSize(settings.area, settings.sizeOffset), a)
 
-	Want("show", "text", "area", "colour", "font", "outline", "size", "sticky", "sound", "reset")
+	Want("show", "area", "colour", "outline", "size", "sticky", "sound", "reset")
+	local digits = false
+	ForSelected(function(_, each) if ns.Digits.For(each) then digits = true end end)
+	if not digits then Want("text", "font") end
 
-	-- Show is greyed only when the game keeps every ticked event off.
+	-- Show is greyed only when none of the ticked events can show.
 	local allOff = true
-	ForSelected(function(_, each) if not GameSettingsOff(each) then allOff = false end end)
+	ForSelected(function(_, each) if ns.CanShow(each) then allOff = false end end)
 	SetCheck(rows.show, Common(function(_, each) return each.enabled ~= false end))
 	SetRowEnabled(rows.show, not allOff)
 
@@ -1201,8 +1224,7 @@ local function RefreshType()
 	SetEditText(rows.text, template or "", instructions)
 
 	local colour = Common(function(_, _, each)
-		local cr, cg, cb, ca = 1, 1, 1, 1
-		if ns.Router and ns.Router.PreviewColor then cr, cg, cb, ca = ns.Router.PreviewColor(each) end
+		local cr, cg, cb, ca = ns.Router.PreviewColor(each)
 		return ("%.3f %.3f %.3f %.3f"):format(cr, cg, cb, ca or 1)
 	end)
 	rows.colour.mixed = colour == nil
@@ -1284,7 +1306,7 @@ end
 -- Beside the area's Edit Mode dialog when it's open, as LibEditMode's own dialogs sit beside Blizzard's.
 local function Place()
 	frame:ClearAllPoints()
-	local dialog = ns.EditMode and ns.EditMode.Dialog and ns.EditMode.Dialog()
+	local dialog = ns.EditMode.Dialog()
 	if dialog and dialog:IsShown() then
 		frame:SetPoint("TOPRIGHT", dialog, "TOPLEFT", -DIALOG_GAP, 0)
 	else
@@ -1294,7 +1316,7 @@ end
 
 -- The first group with a type in the area, and that type.
 local function FirstInArea(areaID)
-	for _, group in ipairs(ns.GROUPS or {}) do
+	for _, group in ipairs(ns.GROUPS) do
 		for _, def in ipairs(TypesOf(group.key)) do
 			local settings = TypeSettings(def.key)
 			if settings and ResolvedArea(settings.area) == areaID then return group.key, def.key end
@@ -1304,10 +1326,7 @@ local function FirstInArea(areaID)
 end
 
 function EventTypes.Open(areaID, pageKey)
-	if ns.InCombat() then
-		UIErrorsFrame:AddExternalErrorMessage(ERR_NOT_IN_COMBAT)
-		return false
-	end
+	if ns.RefuseInCombat() then return false end
 	if not frame then CreateDialog() end
 	if pageKey and PageExists(pageKey) then
 		page = pageKey
@@ -1324,8 +1343,17 @@ function EventTypes.Open(areaID, pageKey)
 	return true
 end
 
+-- Closing takes the popup's own pieces with it: the trigger popups, and the colour picker (put back as it was).
 function EventTypes.Close()
 	if frame then frame:Hide() end
+	StaticPopup_Hide(ADD_POPUP)
+	StaticPopup_Hide(DELETE_POPUP)
+	-- Only while the picker is still CTX's: another addon may have opened it for itself since.
+	if picking and ColorPickerFrame:IsShown() and ColorPickerFrame.cancelFunc == picking.cancel then
+		picking.cancel()
+		ColorPickerFrame:Hide()
+	end
+	picking = nil
 end
 
 ns.Listen("COMBAT", function(inCombat) if inCombat then EventTypes.Close() end end)

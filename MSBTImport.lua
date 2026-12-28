@@ -11,7 +11,7 @@ local L = ns.L
 ns.MSBTImport = {}
 local Import = ns.MSBTImport
 
-local NAME_LETTERS = 32 -- as Options.lua's
+local NAME_LETTERS = ns.NAME_LETTERS
 local MSBT_DEFAULT = "Default"
 
 -- Reading the pasted file ------------------------------------------------------------------------------------------
@@ -202,17 +202,7 @@ local function Number(value, default)
 	return type(value) == "number" and value or default
 end
 
-local function Copy(value)
-	if type(value) ~= "table" then return value end
-	local copy = {}
-	for key, inner in pairs(value) do copy[key] = Copy(inner) end
-	return copy
-end
-
-local function Usable(kind, value)
-	if ns.Media and ns.Media.Has and ns.Media.Has(kind, value) then return value end
-	return false
-end
+local Copy = ns.Copy
 
 local function Round(value)
 	return math.floor(value * 100 + 0.5) / 100
@@ -255,7 +245,7 @@ local OUTLINES = { "", "OUTLINE", "THICKOUTLINE", "", "OUTLINE", "THICKOUTLINE" 
 
 -- The MSBT event or trigger each CTX type takes its settings from, with MSBT's defaults for it: area, colour, size
 -- (nil: its area's normal or crit size), crit, always sticky, sound, off. `follows` types take another's settings
--- but not its text; `noText` keeps Blizzard's two-form wording (Presets.lua).
+-- but not its text; `noText` keeps the preset's (Blizzard's two-form wording, or no spell name CTX can't fill in).
 local SOURCES = {}
 local function Source(typeKey, key, area, r, g, b, fields)
 	local entry = { key = key, area = area, r = r, g = g, b = b }
@@ -264,7 +254,7 @@ local function Source(typeKey, key, area, r, g, b, fields)
 	return entry
 end
 
-local INCOMING, NOTIFICATION, STATIC = "Incoming", "Notification", "Static"
+local INCOMING, OUTGOING, NOTIFICATION, STATIC = "Incoming", "Outgoing", "Notification", "Static"
 Source("DAMAGE", "INCOMING_DAMAGE", INCOMING, 1, 0, 0)
 Source("DAMAGE_CRIT", "INCOMING_DAMAGE_CRIT", INCOMING, 1, 0, 0, { crit = true })
 Source("SPELL_DAMAGE", "INCOMING_SPELL_DAMAGE", INCOMING, 1, 0, 0)
@@ -289,11 +279,35 @@ Source("HEAL", "INCOMING_HEAL", INCOMING, 0, 1, 0)
 Source("HEAL_CRIT", "INCOMING_HEAL_CRIT", INCOMING, 0, 1, 0, { crit = true, size = 22 })
 Source("PERIODIC_HEAL", "INCOMING_HOT", INCOMING, 0, 1, 0)
 Source("PERIODIC_HEAL_CRIT", "INCOMING_HOT_CRIT", INCOMING, 0, 1, 0, { crit = true })
+-- `school`: MSBT colours the amount by its spell school, whatever the event's own colour.
+Source("OUTGOING_DAMAGE", "OUTGOING_DAMAGE", OUTGOING, 1, 1, 1, { noText = true, school = true })
+Source("OUTGOING_DAMAGE_CRIT", "OUTGOING_DAMAGE_CRIT", OUTGOING, 1, 1, 1, { noText = true, school = true, crit = true })
+Source("OUTGOING_MISS", "OUTGOING_MISS", OUTGOING, 1, 1, 1, { noText = true })
+Source("OUTGOING_SPELL_DAMAGE", "OUTGOING_SPELL_DAMAGE", OUTGOING, 1, 1, 0, { noText = true, school = true })
+Source("OUTGOING_SPELL_DAMAGE_CRIT", "OUTGOING_SPELL_DAMAGE_CRIT", OUTGOING, 1, 1, 0,
+	{ noText = true, school = true, crit = true })
+Source("OUTGOING_SPELL_MISS", "OUTGOING_SPELL_MISS", OUTGOING, 1, 1, 1, { noText = true })
+Source("OUTGOING_PERIODIC_DAMAGE", "OUTGOING_SPELL_DOT", OUTGOING, 1, 1, 0, { noText = true, school = true })
+Source("OUTGOING_DAMAGE_SHIELD", "OUTGOING_SPELL_DAMAGE_SHIELD", OUTGOING, 1, 1, 0, { noText = true, school = true })
+Source("OUTGOING_HEAL", "OUTGOING_HEAL", OUTGOING, 0, 1, 0, { noText = true })
+Source("OUTGOING_HEAL_CRIT", "OUTGOING_HEAL_CRIT", OUTGOING, 0, 1, 0, { noText = true, crit = true, size = 22 })
+Source("OUTGOING_PERIODIC_HEAL", "OUTGOING_HOT", OUTGOING, 0, 1, 0, { noText = true })
+Source("OUTGOING_INTERRUPT", "OUTGOING_SPELL_INTERRUPT", OUTGOING, 1, 1, 0, { noText = true })
+Source("OUTGOING_DISPEL", "OUTGOING_DISPEL", OUTGOING, 1, 1, 0.5, { noText = true })
+-- MSBT has players' and creatures' killing blows apart; most are creatures'.
+Source("OUTGOING_KILLING_BLOW", "NOTIFICATION_NPC_KILLING_BLOW", NOTIFICATION, 0.333, 0.333, 1,
+	{ noText = true, size = 26, sticky = true, off = true })
+Source("OUTGOING_EXTRA_ATTACK", "NOTIFICATION_EXTRA_ATTACK", NOTIFICATION, 1, 1, 0,
+	{ noText = true, size = 26, sticky = true })
+Source("INTERRUPTED", "INCOMING_SPELL_INTERRUPT", INCOMING, 1, 1, 0, { noText = true })
+Source("MONSTER_EMOTE", "NOTIFICATION_MONSTER_EMOTE", STATIC, 1, 0.5, 0)
 Source("ENERGIZE", "NOTIFICATION_POWER_GAIN", NOTIFICATION, 1, 1, 0)
 Source("SPELL_AURA_START", "NOTIFICATION_BUFF", NOTIFICATION, 0.698, 0.698, 0)
 Source("SPELL_AURA_START_HARMFUL", "NOTIFICATION_DEBUFF", NOTIFICATION, 0, 0.5, 0.5)
 Source("SPELL_AURA_END", "NOTIFICATION_BUFF_FADE", NOTIFICATION, 0.918, 0.918, 0)
 Source("SPELL_AURA_END_HARMFUL", "NOTIFICATION_DEBUFF_FADE", NOTIFICATION, 0, 0.835, 0.835)
+Source("WEAPON_BUFF", "NOTIFICATION_ITEM_BUFF", NOTIFICATION, 0.698, 0.698, 0.698)
+Source("WEAPON_BUFF_END", "NOTIFICATION_ITEM_BUFF_FADE", NOTIFICATION, 0.831, 0.831, 0.831)
 Source("ENTERING_COMBAT", "NOTIFICATION_COMBAT_ENTER", NOTIFICATION, 1, 1, 1)
 Source("LEAVING_COMBAT", "NOTIFICATION_COMBAT_LEAVE", NOTIFICATION, 1, 1, 1)
 Source("FACTION", "NOTIFICATION_REP_GAIN", NOTIFICATION, 0.5, 0.5, 0.698)
@@ -322,7 +336,7 @@ local TRIGGERS = {
 local function Template(message, typeKey)
 	local text = message:gsub("%%sl", "%%s")
 	if typeKey == "FACTION" or typeKey == "COOLDOWN" then text = text:gsub("%%e", "%%s") end
-	local def = ns.TYPE and ns.TYPE[typeKey]
+	local def = ns.TYPE[typeKey]
 	if text == "" or (def and text == def.template) then return false end
 	return text
 end
@@ -397,7 +411,7 @@ end
 local function Areas(profile, data)
 	local saved = Raw(profile, "scrollAreas")
 	if type(saved) ~= "table" then saved = {} end
-	local presetAreas = ns.PRESET and ns.PRESET.msbt and ns.PRESET.msbt.areas or {}
+	local presetAreas = ns.PRESET.msbt.areas
 	local keys = {}
 	for _, key in ipairs(AREA_ORDER) do keys[#keys + 1] = key end
 	local custom = {}
@@ -444,11 +458,12 @@ local function TypeFrom(typeKey, source, saved, profile, zones)
 	local size = Number(Pick(saved, "fontSize", source.size), nil) or Number(Look("FontSize", "fontSize"), zone.size)
 	entry.sizeOffset = size - zone.size
 	local font = Look("FontName", "fontName")
-	entry.font = font ~= General(profile, "normalFontName") and Usable("font", font) or false
+	entry.font = font ~= General(profile, "normalFontName") and ns.Media.Usable("font", font) or false
 	local outline = Look("OutlineIndex", "outlineIndex")
 	entry.outline = outline ~= General(profile, "normalOutlineIndex") and OUTLINES[outline] or false
 	local alpha = Number(Look("FontAlpha", "fontAlpha"), 100)
-	entry.color = {
+	local bySchool = source.school and not General(profile, "damageColoringDisabled")
+	entry.color = not bySchool and {
 		r = Number(Pick(saved, "colorR", source.r), 1),
 		g = Number(Pick(saved, "colorG", source.g), 1),
 		b = Number(Pick(saved, "colorB", source.b), 1),
@@ -463,7 +478,7 @@ local function TypeFrom(typeKey, source, saved, profile, zones)
 		entry.sticky = "blizzard"
 	end
 	local sound = Pick(saved, "soundFile", source.sound)
-	entry.sound = type(sound) == "string" and sound ~= "" and Usable("sound", sound) or false
+	entry.sound = type(sound) == "string" and sound ~= "" and ns.Media.Usable("sound", sound) or false
 
 	local message = Raw(saved, "message")
 	if not (source.follows or source.noText) and type(message) == "string" then
@@ -482,7 +497,7 @@ local function TriggerFrom(saved, zones)
 		entry.color = { r = Number(r, 1), g = Number(g, 1), b = Number(b, 0) }
 	end
 	local sound = Raw(saved, "soundFile")
-	if type(sound) == "string" and sound ~= "" then entry.sound = Usable("sound", sound) end
+	if type(sound) == "string" and sound ~= "" then entry.sound = ns.Media.Usable("sound", sound) end
 	local area = Raw(saved, "scrollArea")
 	if area ~= nil then entry.area = zones[area] and zones[area].id or false end
 	if Raw(saved, "alwaysSticky") == false then entry.sticky = false end
@@ -510,7 +525,7 @@ function Import.Convert(profile)
 		end
 	end
 	for _, entry in pairs(data.types) do
-		if entry.sound then entry.sound = Usable("sound", entry.sound) end
+		if entry.sound then entry.sound = ns.Media.Usable("sound", entry.sound) end
 	end
 
 	data.triggers = { builtin = {}, custom = {} }
@@ -519,7 +534,7 @@ function Import.Convert(profile)
 		if saved and ns.BUILTIN_TRIGGER[key] then data.triggers.builtin[key] = TriggerFrom(saved, zones) end
 	end
 
-	data.font = Usable("font", General(profile, "normalFontName"))
+	data.font = ns.Media.Usable("font", General(profile, "normalFontName"))
 	data.outline = OUTLINES[Number(General(profile, "normalOutlineIndex"), 1)] or ""
 	data.shadow = not General(profile, "textShadowingDisabled")
 	data.numbers = General(profile, "shortenNumbers") and "short" or General(profile, "groupNumbers") and "grouped" or "full"

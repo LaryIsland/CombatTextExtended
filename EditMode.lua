@@ -11,17 +11,13 @@ ns.EditMode = EditMode
 
 -- Areas show sample text this often while Edit Mode is open, so empty areas can be placed.
 local SAMPLE_EVERY = 1.2
-local NAME_LETTERS = 32
+local NAME_LETTERS = ns.NAME_LETTERS
 local RENAME_POPUP = "COMBATTEXTEXTENDED_RENAME_AREA"
 local DELETE_POPUP = "COMBATTEXTEXTENDED_DELETE_AREA"
 
--- Blizzard's own defaults for an area (Architecture.md's AreaSettings), used when the default area has none.
-local FALLBACK = {
-	style = "blizzard", direction = "up", behavior = false, stickyStyle = "blizzard", stickyBehavior = false,
-	align = "center", duration = 1.9, fontSize = 25, width = 300, height = 250, icons = "left", stagger = true,
-	overflow = "shift",
-}
-local DEFAULT_POSITION = { point = "BOTTOM", x = 0, y = 295 } -- Blizzard's own place for its text (Presets.lua)
+-- Blizzard's own area (Presets.lua): what Reset To Default goes back to, and its place for areas without a default.
+local DEFAULT_AREA = ns.DEFAULT_AREAS.main
+local DEFAULT_POSITION = DEFAULT_AREA.default
 
 -- Blizzard's Copy Layout passes a preset by its translated name; LibEditMode always names presets in English.
 local PRESET_NAMES = {}
@@ -62,105 +58,52 @@ local function SystemMessage(text)
 	end
 end
 
--- Refusals while in Edit Mode go where the game puts its own: the red error text at the top of the screen.
-local function Refuse(text)
-	if UIErrorsFrame and UIErrorsFrame.AddExternalErrorMessage then
-		UIErrorsFrame:AddExternalErrorMessage(text)
-	else
-		ns.Print(text)
-	end
-end
-
-local function RefuseInCombat()
-	if not ns.InCombat() then return false end
-	Refuse(ERR_NOT_IN_COMBAT or L.EDITMODE_IN_COMBAT)
-	return true
-end
+local Refuse, RefuseInCombat = ns.Refuse, ns.RefuseInCombat
 
 -- Areas and styles ----------------------------------------------------------------------------------------------------
 
 -- Areas may reuse a holder for another area, so a holder's area is looked up each time, never kept.
 local function AreaOf(holder)
-	local list = ns.Areas and ns.Areas.list
-	if not list then return nil end
-	for id, area in pairs(list) do
+	for id, area in pairs(ns.Areas.list) do
 		if area.holder == holder then return area, id end
 	end
 end
 
 local function SettingsOf(holder)
 	local _, id = AreaOf(holder)
-	if id == nil or not (ns.Areas and ns.Areas.Settings) then return nil end
+	if id == nil then return nil end
 	return ns.Areas.Settings(id), id
 end
 
-local function AreaIDs()
-	return ns.Areas and ns.Areas.Order and ns.Areas.Order() or {}
-end
+local AreaIDs = ns.Areas.Order
 
 -- The default area's value for an area setting: what Reset To Default goes back to.
 local function BlizzardDefault(field)
-	local area = ns.DEFAULT_AREAS and ns.DEFAULT_AREAS.main
-	if type(area) == "table" and area[field] ~= nil then return area[field] end
-	return FALLBACK[field]
+	return DEFAULT_AREA[field]
 end
 
 local function Style(kind, key)
-	local styles = ns.Styles and ns.Styles[kind]
-	return styles and key ~= nil and styles[key] or nil
+	return key ~= nil and ns.Styles[kind][key] or nil
 end
 
 -- The styles of one kind ("normal" or "sticky") in Styles.lua's order.
 local function StyleList(kind)
-	local styles = ns.Styles
-	local order = styles and styles[kind .. "Order"]
 	local list = {}
-	if not order then return list end
-	for _, entry in ipairs(order) do
-		if type(entry) ~= "table" then entry = Style(kind, entry) end
-		if entry then list[#list + 1] = entry end
-	end
+	for _, key in ipairs(ns.Styles[kind .. "Order"]) do list[#list + 1] = ns.Styles[kind][key] end
 	return list
 end
 
--- A style's directions and behaviours are values; a table entry with its own text is taken as it is.
-local function ChoiceValue(entry)
-	if type(entry) == "table" then return entry.value or entry.key end
-	return entry
-end
-
-local function ChoiceText(entry)
-	if type(entry) == "table" and (entry.text or entry.label) then return entry.text or entry.label end
-	local value = ChoiceValue(entry)
-	return CHOICE_TEXT[value] or tostring(value)
-end
-
+-- A style's directions and behaviours (values) as dropdown choices.
 local function Choices(list)
 	local values = {}
-	for _, entry in ipairs(list or {}) do
-		values[#values + 1] = { text = ChoiceText(entry), value = ChoiceValue(entry) }
+	for _, value in ipairs(list or {}) do
+		values[#values + 1] = { text = CHOICE_TEXT[value] or tostring(value), value = value }
 	end
 	return values
 end
 
-local function Has(list, value)
-	for _, entry in ipairs(list or {}) do
-		if ChoiceValue(entry) == value then return true end
-	end
-	return false
-end
-
-local function First(list)
-	if not list or list[1] == nil then return false end
-	return ChoiceValue(list[1])
-end
-
 -- The value a style's choice really has: a stored one the style doesn't offer (or false) means its first.
-local function Effective(list, value)
-	if not list or list[1] == nil then return false end
-	if Has(list, value) then return value end
-	return First(list)
-end
+local Effective = ns.Styles.Choice
 
 -- After a style change, keep direction and behaviour to ones the new style offers.
 local function FixChoices(settings)
@@ -222,11 +165,10 @@ local function Place(id, area, layoutName)
 	local position = PositionFor(settings, layoutName or EditMode.LayoutName())
 	holder:ClearAllPoints()
 	holder:SetPoint(position.point, UIParent, position.point, position.x or 0, position.y or 0)
-	if ns.Areas.Relayout then ns.Areas.Relayout(id) end
+	ns.Areas.Relayout(id)
 end
 
 local function PlaceAll(layoutName)
-	if not (ns.Areas and ns.Areas.list and ns.Areas.Settings) then return end
 	for id, area in pairs(ns.Areas.list) do
 		Place(id, area, layoutName)
 	end
@@ -239,7 +181,7 @@ local function OnMoved(holder, layoutName, point, x, y)
 	if not settings or not layoutName then return end
 	if type(settings.positions) ~= "table" then settings.positions = {} end
 	settings.positions[layoutName] = { point = point, x = x, y = y }
-	if ns.Areas.Relayout then ns.Areas.Relayout(id) end
+	ns.Areas.Relayout(id)
 end
 
 -- Layouts belong to the account or character, not the profile. A renamed or deleted account layout changes every
@@ -421,7 +363,7 @@ local function BuildSettings(holder)
 			if also then also(settings, fromReset) end
 			if fromReset then return end
 			local _, id = SettingsOf(holder)
-			if id ~= nil and ns.Router and ns.Router.SampleBurst then ns.Router.SampleBurst(id, kind) end
+			if id ~= nil then ns.Router.SampleBurst(id, kind) end
 		end
 	end
 
@@ -505,8 +447,8 @@ local function BuildSettings(holder)
 		{
 			-- Blizzard moves damage and misses up to 10 sideways at random; off keeps them in line.
 			kind = Checkbox, name = L.EDITMODE_STAGGER, desc = L.EDITMODE_STAGGER_DESC,
-			default = BlizzardDefault("stagger") ~= false,
-			get = Getter(holder, "stagger", function(settings) return settings.stagger ~= false end),
+			default = BlizzardDefault("stagger"),
+			get = Getter(holder, "stagger", function(settings) return settings.stagger == true end),
 			set = Setter(holder, "stagger"),
 		},
 		{
@@ -522,6 +464,14 @@ local function BuildSettings(holder)
 			formatter = function(value) return L.EDITMODE_SECONDS:format(value) end,
 			get = Getter(holder, "duration"),
 			set = Setter(holder, "duration", RoundTenth),
+		},
+		{
+			-- How long sticky lines (crits, Spell Alerts, triggers) stay, whatever the sticky style.
+			kind = Slider, name = L.EDITMODE_STICKY_DURATION, default = BlizzardDefault("stickyDuration"),
+			minValue = 0.5, maxValue = 6, valueStep = 0.1,
+			formatter = function(value) return L.EDITMODE_SECONDS:format(value) end,
+			get = Getter(holder, "stickyDuration"),
+			set = Setter(holder, "stickyDuration", RoundTenth),
 		},
 		{
 			kind = Slider, name = HUD_EDIT_MODE_SETTING_DAMAGE_METER_TEXT_SIZE, default = BlizzardDefault("fontSize"),
@@ -563,7 +513,7 @@ local function RenameFrom(editBox, id)
 	local name = strtrim(editBox:GetText() or "")
 	if name == "" or not ns.Areas.Settings(id) then return false end
 	ns.Areas.Rename(id, name)
-	local area = ns.Areas.list and ns.Areas.list[id]
+	local area = ns.Areas.list[id]
 	if area and area.holder then
 		local settings = ns.Areas.Settings(id)
 		ShowName(area.holder, settings and settings.name or name)
@@ -629,7 +579,7 @@ local function BuildButtons(holder)
 			text = L.EDITMODE_NEW,
 			click = function()
 				Remember()
-				if RefuseInCombat() or not (ns.Areas and ns.Areas.New) then return end
+				if RefuseInCombat() then return end
 				-- Nothing selected afterwards: the new area shows highlighted, ready to be clicked and placed.
 				HideDialog()
 				ns.Areas.New(NewAreaName())
@@ -905,14 +855,19 @@ local function RefreshSnapLines()
 	end
 end
 
-local function UpdateSnapLines()
-	ns.SafeCall("EditMode snap lines", RefreshSnapLines)
-end
-
 local function StopDragging()
 	dragging = nil
 	HideSnapLines()
 	if snapLines then snapLines:SetScript("OnUpdate", nil) end
+end
+
+-- Every frame of a drag. If Blizzard's magnetism code fails here, the lines stop for this drag rather than failing on
+-- every frame of it, and the drop isn't snapped.
+local function UpdateSnapLines()
+	if not ns.SafeCall("EditMode snap lines", RefreshSnapLines) then
+		if dragging then dragging.ctxSnapFailed = true end
+		StopDragging()
+	end
 end
 
 -- Gives a holder Blizzard's magnetism methods and snaps it when LibEditMode's drag ends, before LibEditMode saves where
@@ -929,15 +884,16 @@ local function AttachSnapping(holder, selection)
 	local onDragStart, onDragStop = selection:GetScript("OnDragStart"), selection:GetScript("OnDragStop")
 	selection:SetScript("OnDragStart", function(self, ...)
 		if onDragStart then onDragStart(self, ...) end
-		if InCombatLockdown() or not CanSnap(holder) then return end
+		if ns.InCombat() or not CanSnap(holder) then return end
 		dragging = holder
 		UpdateSnapLines()
 		if snapLines then snapLines:SetScript("OnUpdate", UpdateSnapLines) end
 	end)
 	selection:SetScript("OnDragStop", function(self, ...)
-		local wasDragging = dragging == holder
+		local wasDragging = dragging == holder and not holder.ctxSnapFailed
+		holder.ctxSnapFailed = nil
 		StopDragging()
-		if wasDragging and not InCombatLockdown() and SnapEnabled() then
+		if wasDragging and not ns.InCombat() and SnapEnabled() then
 			holder:StopMovingOrSizing()
 			ns.SafeCall("EditMode snap", function() Magnetism(holder):ApplyMagnetism(holder) end)
 		end
@@ -951,7 +907,7 @@ end
 
 ns.Listen("AREA_HOLDER", function(area)
 	local holder = area and area.holder
-	if not holder or not (ns.Areas and ns.Areas.Settings) then return end
+	if not holder then return end
 	local settings = ns.Areas.Settings(area.id)
 	if settings then holder.editModeName = settings.name end
 	-- LibEditMode can't unregister a frame and appends buttons on every call, so each holder is registered once.
@@ -974,22 +930,22 @@ ns.Listen("AREA_HOLDER", function(area)
 end)
 
 ns.Listen("AREAS_CHANGED", function(id)
-	if not (ns.Areas and ns.Areas.list and ns.Areas.Settings) then return end
 	if id ~= nil then
 		local area = ns.Areas.list[id]
 		if area then Place(id, area) end
 		return
 	end
-	-- Everything changed (a profile or a preset): close the dialog if its area may be gone, else rebuild it.
+	-- Everything changed (a profile or a preset): close the dialog if its area is gone, else rebuild it. Holders stay
+	-- registered after their area goes (LibEditMode can't let one go), so only the one the dialog shows counts.
 	PlaceAll()
-	local orphan = false
-	for holder in pairs(registered) do
-		if not AreaOf(holder) then orphan = true end
-	end
-	if orphan then
+	local dialog = LEM.internal and LEM.internal.dialog
+	local open = dialog and dialog:IsShown() and dialog.selection and dialog.selection.parent
+	if open and not AreaOf(open) then
 		HideDialog()
 	else
-		for holder in pairs(registered) do LEM:RefreshFrameSettings(holder) end
+		for holder in pairs(registered) do
+			if AreaOf(holder) then LEM:RefreshFrameSettings(holder) end
+		end
 	end
 end)
 
@@ -1042,7 +998,7 @@ local function AreasPanel()
 	panel:EnableMouse(true)
 	panel:Hide()
 	panel.Border = CreateFrame("Frame", nil, panel, "DialogBorderTranslucentTemplate")
-	if ns.TuckBackground then ns.TuckBackground(panel.Border) end
+	ns.TuckBackground(panel.Border)
 	local check = CreateFrame("Frame", nil, panel, "EditModeManagerSettingCheckButtonTemplate")
 	check:ClearAllPoints()
 	check:SetPoint("LEFT", panel, "LEFT", PANEL_PADDING, 0)
@@ -1052,21 +1008,43 @@ local function AreasPanel()
 		ns.global.editModeAreas = checked and true or false
 		ns.SafeCall("EditMode areas switch", ApplyAreasShown)
 	end)
+	-- Its tooltip says why moving an area doesn't light up Edit Mode's Save, and Revert Changes doesn't undo it:
+	-- LibEditMode saves an area's position as soon as the drag ends (design document 4.2). The template's button
+	-- calls these on its own frame, which is CTX's.
+	function check.OnEnter(self)
+		GameTooltip:SetOwner(self.Button, "ANCHOR_RIGHT")
+		GameTooltip_SetTitle(GameTooltip, L.EDITMODE_SHOW_AREAS)
+		GameTooltip_AddNormalLine(GameTooltip,
+			L.EDITMODE_SHOW_AREAS_DESC:format(HUD_EDIT_MODE_REVERT_CHANGES, HUD_EDIT_MODE_SAVE_LAYOUT))
+		GameTooltip:Show()
+	end
+	function check.OnLeave(self)
+		if GameTooltip:GetOwner() == self.Button then GameTooltip:Hide() end
+	end
 	panel.Check = check
 	areasPanel = panel
+	--@do-not-package@
 	EditMode.areasPanel = panel -- for the test harness
+	--@end-do-not-package@
 	return panel
 end
 
 -- Other addons dock boxes of their own under Edit Mode's window too (Cooldown Manager Centered does). Their boxes are
 -- theirs, so the panel can't join one; it goes under the last of them instead: the shown frame whose top is anchored
 -- to the bottom of Edit Mode's window, then any anchored to the bottom of that one, and so on.
+-- Restricted regions (the ping marker, PingPin) refuse to be measured with an error, so the measure is a pcall and
+-- such a frame is skipped.
+local function HasBottom(frame)
+	local ok, bottom = pcall(frame.GetBottom, frame)
+	return ok and bottom ~= nil
+end
+
 local function DockedUnder(target, seen)
 	for _, parent in ipairs({ UIParent, EditModeManagerFrame }) do
 		for _, child in ipairs({ parent:GetChildren() }) do
 			-- Only boxes on screen (one shown inside a hidden parent has no place to anchor to).
 			if child ~= areasPanel and not seen[child] and not (child.IsForbidden and child:IsForbidden())
-					and child:IsVisible() and child:GetBottom() then
+					and child:IsVisible() and HasBottom(child) then
 				for i = 1, child:GetNumPoints() do
 					local ok, point, relativeTo, relativePoint = pcall(child.GetPoint, child, i)
 					if ok and relativeTo == target and type(point) == "string" and type(relativePoint) == "string"
@@ -1113,7 +1091,6 @@ end
 -- Entering and leaving Edit Mode ---------------------------------------------------------------------------------------
 
 local function SampleAll()
-	if not (ns.Router and ns.Router.SampleArea) then return end
 	for _, id in ipairs(AreaIDs()) do
 		ns.Router.SampleArea(id)
 	end
@@ -1148,6 +1125,7 @@ end)
 LEM:RegisterCallback("exit", function()
 	ns.SafeCall("EditMode exit", function()
 		StopSamples()
+		StopDragging() -- Edit Mode closed mid-drag: the selection gets no drop
 		ClosePopups()
 		ShowAreasPanel(false)
 		ns.Fire("EDIT_MODE", false)

@@ -3,7 +3,7 @@ local L = ns.L
 
 -- What there is to show (design document 4.8, 4.9). Data only: nothing here reads the game's state or hooks anything.
 --   ns.GROUPS / ns.GROUP[key]   the Event Types popup's pages, in order
---   ns.TYPES / ns.TYPE[key]     event types: ns.TYPES the 49 players set up, ns.TYPE those plus the internal TRIGGER
+--   ns.TYPES / ns.TYPE[key]     event types: ns.TYPES the 66 players set up, ns.TYPE those plus the internal TRIGGER
 --   ns.FEED[blizzardType]       what Blizzard's message types mean and which event type each one shows as
 --   ns.BUILTIN_TRIGGERS         the default triggers, in order (ns.BUILTIN_TRIGGER[key] by key)
 --   ns.TRIGGER_KINDS            the kinds of trigger, in order
@@ -76,6 +76,7 @@ ns.GROUPS = {
 	{ key = "incomingMelee", label = L.GROUP_INCOMING_MELEE },
 	{ key = "incomingSpells", label = L.GROUP_INCOMING_SPELLS },
 	{ key = "healing", label = L.GROUP_HEALING },
+	{ key = "outgoing", label = L.GROUP_OUTGOING },
 	{ key = "auras", label = L.GROUP_AURAS },
 	{ key = "notifications", label = L.GROUP_NOTIFICATIONS },
 	{ key = "ctx", label = L.GROUP_CTX },
@@ -94,20 +95,25 @@ end
 --   gameSetting      the game's floatingCombatText*_v2 switch for it, nil when Blizzard always shows it
 --   gameSettings     for a type behind more than one switch (power gains): all of them; it's off only when all are off
 --   template         the template a player starts from: Blizzard's message as a template
---   partialTemplate  for types Blizzard words two ways (block, absorb, resist and their SPELL_ forms; heals with their
---                    _ABSORB forms): the template for a partial block, absorb or resist, while `template` is the one for
---                    a full one (or a heal with nothing absorbed). For a Blizzard message, which one applies comes from
+--   partialTemplate  for types Blizzard words two ways (block, absorb, resist and their SPELL_ forms): the template for
+--                    a partial block, absorb or resist, while `template` is the one for a full one. (A heal's _ABSORB
+--                    form needs none: its amount absorbed is the %r code.) For a Blizzard message, which one applies comes from
 --                    ns.FEED[blizzardType].partial; for samples and CTX's own text, partial when the values have an `r`.
 --   codes            the codes its values can fill
 --   sample           readable values for previews, Edit Mode and test mode
 --   own              true for CTX's own types (no Blizzard message; CTX always builds the text from `template`)
+--   icon             false for one of CTX's types that never has an icon
+--   staggered        true for one of CTX's types that Stagger moves, as it does Blizzard's damage and misses
+--   schoolColor      true for one that takes its spell school's colour until the player picks one
+--   solo             true for one that only shows while the player isn't in a group (OutgoingMatched.lua)
+--   digits           true for one that shows a combat log line's number (Digits.lua)
+--   secondAmounts    true for one of those that can show what was blocked, resisted, absorbed or overkill too
+--   unmatched        true for one of those OutgoingMatched.lua doesn't have
 --   chatType         CTX's types from chat: the game's chat type, whose colour (ChatTypeInfo) the default colour copies
 --   internal         true for TRIGGER: not set up as a type (triggers carry their own settings), in no group
 --   defaultEnabled
 
-local function Color(r, g, b)
-	return { r = r, g = g, b = b }
-end
+local Color = ns.RGB
 
 -- Blizzard's colours (CombatTextTypeInfo).
 local RED = { 1, 0.1, 0.1 }
@@ -119,6 +125,7 @@ local GOLD = { 1, 0.82, 0 }
 
 local MISSES = "floatingCombatTextDodgeParryMiss_v2"
 local REDUCTION = "floatingCombatTextDamageReduction_v2"
+ns.REDUCTION_SETTING = REDUCTION -- the game's Damage Reduction switch: types worded two ways (Router FitsForm)
 
 -- Readable sample values. Names are made up, or the game's own words where it has them.
 local function Item(name)
@@ -193,7 +200,7 @@ Reduction("SPELL_RESIST", "incomingSpells", PURPLE, "RESIST", "Resist", RESISTED
 -- default), and the _ABSORB forms add the absorb trailer (CombatText.lua:163-197).
 local function Heal(key, crit, amount)
 	return Type(key, "healing", GREEN, {
-		sticky = crit, template = "+%a", partialTemplate = "+%a" .. ABSORBED,
+		sticky = crit, template = "+%a",
 		codes = { "a", "n", "r" }, sample = { a = amount, n = L.TYPE_SAMPLE_HEALER },
 	})
 end
@@ -206,6 +213,37 @@ Type("ABSORB_ADDED", "healing", GREEN, {
 	template = "+%a(" .. Word("ABSORB", "Absorb") .. ")", codes = { "a", "n" },
 	sample = { a = 1500, n = L.TYPE_SAMPLE_HEALER },
 })
+
+-- Outgoing (15): CTX's own, from the combat log's line feed (Outgoing.lua). Damage is in the colours of the game's numbers
+-- over targets; what isn't damage is off by default. code: %a for a number, %m for a miss, nil for one that's only words
+-- (value).
+local YELLOW = { 1, 1, 0 }
+local MISSED = Word("MISS", "Miss")
+local function Outgoing(key, color, code, value, fields)
+	fields.own, fields.icon, fields.staggered = true, false, not fields.sticky
+	fields.digits = code == "a"
+	if code then
+		fields.template, fields.codes, fields.sample = "%" .. code, { code }, { [code] = value }
+	else
+		fields.template = value
+	end
+	return Type("OUTGOING_" .. key, "outgoing", color, fields)
+end
+Outgoing("DAMAGE", WHITE, "a", 1234, { solo = true, secondAmounts = true })
+Outgoing("DAMAGE_CRIT", WHITE, "a", 2468, { solo = true, secondAmounts = true, sticky = true })
+Outgoing("MISS", WHITE, "m", MISSED, { solo = true })
+Outgoing("SPELL_DAMAGE", YELLOW, "a", 1234, { schoolColor = true, secondAmounts = true })
+Outgoing("SPELL_DAMAGE_CRIT", YELLOW, "a", 2468, { schoolColor = true, secondAmounts = true, sticky = true })
+Outgoing("SPELL_MISS", WHITE, "m", MISSED, {})
+Outgoing("PERIODIC_DAMAGE", YELLOW, "a", 123, { schoolColor = true, secondAmounts = true })
+Outgoing("DAMAGE_SHIELD", YELLOW, "a", 25, { schoolColor = true, secondAmounts = true, defaultEnabled = false })
+Outgoing("HEAL", GREEN, "a", 1234, { unmatched = true, defaultEnabled = false })
+Outgoing("HEAL_CRIT", GREEN, "a", 2468, { unmatched = true, defaultEnabled = false, sticky = true })
+Outgoing("PERIODIC_HEAL", GREEN, "a", 456, { unmatched = true, defaultEnabled = false })
+Outgoing("KILLING_BLOW", GOLD, nil, L.TEMPLATE_KILLING_BLOW, { defaultEnabled = false, sticky = true })
+Outgoing("EXTRA_ATTACK", GOLD, nil, L.TEMPLATE_EXTRA_ATTACK, { defaultEnabled = false, sticky = true })
+Outgoing("INTERRUPT", GOLD, nil, FromGlobal("INTERRUPT", nil, "Interrupt"), { defaultEnabled = false })
+Outgoing("DISPEL", GOLD, nil, L.TEMPLATE_DISPEL, { defaultEnabled = false })
 
 -- Power gains, on the notifications page (first there). Blizzard colours each power gain by its power type
 -- (GetPowerBarColor); this is the colour it starts from.
@@ -230,7 +268,7 @@ Type("ENERGIZE", "notifications", BLUE, {
 	end,
 })
 
--- Auras (4).
+-- Auras (6). The last two are CTX's own (Notifications.lua).
 local AURAS = "floatingCombatTextAuras_v2"
 local FADES = FromGlobal("AURA_END", { "%s" }, "<%s> fades")
 Type("SPELL_AURA_START", "auras", GREEN, {
@@ -245,8 +283,17 @@ Type("SPELL_AURA_END", "auras", GREEN, {
 Type("SPELL_AURA_END_HARMFUL", "auras", RED, {
 	gameSetting = AURAS, template = FADES, codes = { "s" }, sample = { s = L.TYPE_SAMPLE_DEBUFF },
 })
+local function WeaponBuff(key, template)
+	Type(key, "auras", GREEN, {
+		own = true, template = template, codes = { "s", "e" }, defaultEnabled = false,
+		sample = { s = L.TYPE_SAMPLE_WEAPON_BUFF, e = Item(L.TYPE_SAMPLE_WEAPON) },
+	})
+end
+WeaponBuff("WEAPON_BUFF", "<%s>")
+WeaponBuff("WEAPON_BUFF_END", FADES)
 
--- Notifications (8). The four Blizzard's frame makes itself are its global strings as they are (_G[type]).
+-- Notifications (10). The four Blizzard's frame makes itself are its global strings as they are (_G[type]), and the last
+-- two are CTX's own (Notifications.lua).
 Type("SPELL_ACTIVE", "notifications", GOLD, {
 	sticky = true, gameSetting = "floatingCombatTextReactives_v2", template = "<%s>", codes = { "s" },
 	sample = { s = L.TYPE_SAMPLE_SPELL_ALERT },
@@ -271,6 +318,14 @@ Type("ENTERING_COMBAT", "notifications", RED, {
 })
 Type("LEAVING_COMBAT", "notifications", RED, {
 	gameSetting = COMBAT_STATE, template = FromGlobal("LEAVING_COMBAT", nil, "Leaving Combat"),
+})
+Type("INTERRUPTED", "notifications", RED, {
+	own = true, template = L.TEMPLATE_INTERRUPTED, codes = { "s", "n" }, sample = { s = L.TYPE_SAMPLE_CAST },
+	defaultEnabled = false,
+})
+Type("MONSTER_EMOTE", "notifications", { 1, 0.5, 0.25 }, {
+	own = true, icon = false, chatType = "MONSTER_EMOTE", template = "%e", codes = { "e" },
+	sample = { e = L.TYPE_SAMPLE_EMOTE }, defaultEnabled = false,
 })
 
 -- CTX's own (6). Blizzard has no combat text for these, so their templates are CTX's own lines, and the chat types'
@@ -344,9 +399,6 @@ end
 local function HealedAbsorbed(data, arg3, arg4)
 	return { n = data, a = arg3, r = arg4 }
 end
-local function Always()
-	return true
-end
 -- Blizzard: partial whenever there's a reduced amount (CombatText.lua:247-269).
 local function HasReduced(_, arg3)
 	return ns.Present(arg3)
@@ -380,9 +432,9 @@ Feed("SPELL_ABSORB", "SPELL_ABSORB", Reduced, AbsorbPartial)
 for _, key in ipairs({ "HEAL", "HEAL_CRIT", "PERIODIC_HEAL", "PERIODIC_HEAL_CRIT" }) do
 	Feed(key, key, Healed)
 end
-Feed("HEAL_ABSORB", "HEAL", HealedAbsorbed, Always)
-Feed("HEAL_CRIT_ABSORB", "HEAL_CRIT", HealedAbsorbed, Always)
-Feed("PERIODIC_HEAL_ABSORB", "PERIODIC_HEAL", HealedAbsorbed, Always)
+Feed("HEAL_ABSORB", "HEAL", HealedAbsorbed)
+Feed("HEAL_CRIT_ABSORB", "HEAL_CRIT", HealedAbsorbed)
+Feed("PERIODIC_HEAL_ABSORB", "PERIODIC_HEAL", HealedAbsorbed)
 -- A shield: the caster's name, then the amount.
 Feed("ABSORB_ADDED", "ABSORB_ADDED", Healed)
 
@@ -404,7 +456,14 @@ local function ComboTotal(total)
 	return { a = ns.Readable(total), p = COMBO_NAME }
 end
 Feed("COMBO_POINTS", "ENERGIZE", ComboTotal)
-ns.FEED.COMBO_POINTS.wording = "%a %p"
+-- The game's own wording for a total (COMBAT_TEXT_COMBO_POINTS, "<%d Combo |4Point:Points;>") without its < >, the
+-- total as %a; "%a %p" if the game's string isn't as expected.
+local function ComboWording()
+	local text = COMBAT_TEXT_COMBO_POINTS
+	if type(text) ~= "string" or select(2, text:gsub("%%d", "")) ~= 1 then return "%a %p" end
+	return strtrim((text:gsub("[<>]", ""):gsub("%%d", "%%a")))
+end
+ns.FEED.COMBO_POINTS.wording = ComboWording()
 
 for _, key in ipairs({ "SPELL_AURA_START", "SPELL_AURA_START_HARMFUL", "SPELL_AURA_END", "SPELL_AURA_END_HARMFUL",
 	"SPELL_ACTIVE", "SPELL_CAST" }) do
@@ -456,4 +515,5 @@ ns.TEMPLATE_CODES = {
 	{ code = "r", label = L.TEMPLATE_CODE_R },
 	{ code = "e", label = L.TEMPLATE_CODE_E },
 	{ code = "t", label = L.TEMPLATE_CODE_T },
+	{ code = "m", label = L.TEMPLATE_CODE_M },
 }

@@ -28,8 +28,6 @@ local GAP = 8
 -- measuring it (text width may be hidden). Wide enough that no line is cut short.
 local LINE_WIDTH = 2000
 Styles.LINE_WIDTH = LINE_WIDTH
-Styles.MESSAGE_HEIGHT = MESSAGE_HEIGHT
-Styles.GAP = GAP
 
 -- Angled: the part of a line's time spent moving out, and when the slide that ends it starts (Blizzard's fade).
 local ANGLED_MOVE = 0.45
@@ -95,7 +93,6 @@ local function Anchor(x, align)
 	end
 	return x
 end
-Styles.Anchor = Anchor
 
 -- The aligned edge's own place in the area: the left edge, the middle or the right edge.
 local function AlignedX(geom, align)
@@ -155,6 +152,8 @@ local function KeepApart(engine, line)
 		end
 	end
 end
+-- Also Areas.Add's, for When Busy "push".
+Styles.KeepApart = KeepApart
 
 -- Slots: Angled and Static put each line in the first free one, counting from where the style starts (the highest
 -- angle, or the first row). first: the first slot's position; step: the distance to the next (negative going down);
@@ -180,8 +179,6 @@ local function Occupied(engine, line, field, position)
 	end
 	return false
 end
-
-Styles.KeepApart = KeepApart
 
 -- Normal styles ----------------------------------------------------------------------------------------------------
 
@@ -496,6 +493,5 @@ function Styles.Layout(engine)
 		locations.startY, locations.endY = low + drop, high + drop
 	end
 
-	local state = engine.ctxState
-	for key in pairs(state) do state[key] = nil end
+	table.wipe(engine.ctxState)
 end

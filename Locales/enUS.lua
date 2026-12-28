@@ -29,6 +29,7 @@ L["GROUP_AURAS"] = "Auras"
 L["GROUP_NOTIFICATIONS"] = "Notifications"
 -- CTX's own text: cooldowns, loot, money, currency, experience and skill ups.
 L["GROUP_CTX"] = "Cooldowns and Loot"
+L["GROUP_OUTGOING"] = "Outgoing"
 
 -- Event types: incoming melee (the spell page uses the same words for its misses, blocks and the rest)
 L["TYPE_DAMAGE"] = "Damage"
@@ -66,12 +67,31 @@ L["TYPE_PERIODIC_HEAL"] = "Heal over Time"
 L["TYPE_PERIODIC_HEAL_CRIT"] = "Heal over Time Crit"
 L["TYPE_ABSORB_ADDED"] = "Shield Gained"
 
+-- Event types: outgoing, what the player does. Abilities are anything but auto attacks: spells, ranged shots.
+L["TYPE_OUTGOING_DAMAGE"] = "Auto Attack"
+L["TYPE_OUTGOING_DAMAGE_CRIT"] = "Auto Attack Crit"
+L["TYPE_OUTGOING_MISS"] = "Auto Attack Miss"
+L["TYPE_OUTGOING_SPELL_DAMAGE"] = "Ability"
+L["TYPE_OUTGOING_SPELL_DAMAGE_CRIT"] = "Ability Crit"
+L["TYPE_OUTGOING_SPELL_MISS"] = "Ability Miss"
+L["TYPE_OUTGOING_PERIODIC_DAMAGE"] = "Damage over Time"
+L["TYPE_OUTGOING_DAMAGE_SHIELD"] = "Damage Shield"
+L["TYPE_OUTGOING_HEAL"] = "Heal"
+L["TYPE_OUTGOING_HEAL_CRIT"] = "Heal Crit"
+L["TYPE_OUTGOING_PERIODIC_HEAL"] = "Heal over Time"
+L["TYPE_OUTGOING_KILLING_BLOW"] = "Killing Blow"
+L["TYPE_OUTGOING_EXTRA_ATTACK"] = "Extra Attack"
+L["TYPE_OUTGOING_INTERRUPT"] = "Interrupt"
+L["TYPE_OUTGOING_DISPEL"] = "Dispel"
+
 -- Event types: power, auras, notifications
 L["TYPE_ENERGIZE"] = "Power Gain"
 L["TYPE_SPELL_AURA_START"] = "Buff"
 L["TYPE_SPELL_AURA_START_HARMFUL"] = "Debuff"
 L["TYPE_SPELL_AURA_END"] = "Buff Fades"
 L["TYPE_SPELL_AURA_END_HARMFUL"] = "Debuff Fades"
+L["TYPE_WEAPON_BUFF"] = "Weapon Buff"
+L["TYPE_WEAPON_BUFF_END"] = "Weapon Buff Fades"
 -- Blizzard's reactive ability alerts, named as Blizzard's own Text on Me switch for them.
 L["TYPE_SPELL_ACTIVE"] = "Spell Alerts"
 L["TYPE_SPELL_CAST"] = "Spell Cast"
@@ -81,6 +101,9 @@ L["TYPE_HEALTH_LOW"] = "Low Health"
 L["TYPE_MANA_LOW"] = "Low Mana"
 L["TYPE_ENTERING_COMBAT"] = "Entering Combat"
 L["TYPE_LEAVING_COMBAT"] = "Leaving Combat"
+-- Someone else interrupting the player's cast.
+L["TYPE_INTERRUPTED"] = "Interrupted"
+L["TYPE_MONSTER_EMOTE"] = "Monster Emote"
 
 -- Event types: CTX's own
 L["TYPE_COOLDOWN"] = "Cooldown Ready"
@@ -96,8 +119,11 @@ L["TYPE_TRIGGER"] = "Triggers"
 L["TYPE_SAMPLE_HEALER"] = "Ana Hollow"
 L["TYPE_SAMPLE_BUFF"] = "Power Word: Fortitude"
 L["TYPE_SAMPLE_DEBUFF"] = "Curse of Weakness"
+L["TYPE_SAMPLE_WEAPON_BUFF"] = "Instant Poison"
+L["TYPE_SAMPLE_WEAPON"] = "Worn Dagger"
 L["TYPE_SAMPLE_SPELL_ALERT"] = "Overpower"
 L["TYPE_SAMPLE_CAST"] = "Hearthstone"
+L["TYPE_SAMPLE_EMOTE"] = "Kobold Miner attempts to run away in fear!"
 L["TYPE_SAMPLE_FACTION"] = "Stormwind"
 L["TYPE_SAMPLE_COOLDOWN"] = "Shield Wall"
 L["TYPE_SAMPLE_ITEM"] = "Linen Cloth"
@@ -106,13 +132,17 @@ L["TYPE_SAMPLE_SKILL"] = "First Aid"
 L["TYPE_SAMPLE_TRIGGER"] = "Execute"
 
 -- Message templates for CTX's own text (players start from these and edit their own copy). Not format strings: the
--- codes are %a amount, %s spell or skill name, %e item, currency or money, %t total, and %% is a literal %.
+-- codes are %a amount, %s spell or skill name, %e item, currency, money or emote, %t total, and %% is a literal %.
 L["TEMPLATE_COOLDOWN"] = "<%s> Ready"
 L["TEMPLATE_LOOT"] = "+%a %e (%t)"
 L["TEMPLATE_MONEY"] = "+%e"
 L["TEMPLATE_CURRENCY"] = "+%a %e (%t)"
 L["TEMPLATE_EXPERIENCE"] = "+%a XP"
 L["TEMPLATE_SKILL"] = "%s: %a"
+L["TEMPLATE_INTERRUPTED"] = "<%s> Interrupted"
+L["TEMPLATE_KILLING_BLOW"] = "Killing Blow"
+L["TEMPLATE_EXTRA_ATTACK"] = "Extra Attack"
+L["TEMPLATE_DISPEL"] = "Dispel"
 -- A trigger's text when the player hasn't written one, as MSBT's "Execute!".
 L["TEMPLATE_TRIGGER"] = "%s!"
 
@@ -129,8 +159,9 @@ L["TEMPLATE_CODE_N"] = "Name of the caster"
 L["TEMPLATE_CODE_S"] = "Spell, aura, faction, or skill"
 L["TEMPLATE_CODE_P"] = "Power type"
 L["TEMPLATE_CODE_R"] = "Amount blocked, absorbed, or resisted"
-L["TEMPLATE_CODE_E"] = "Item, currency, or money"
+L["TEMPLATE_CODE_E"] = "Item, currency, money, or emote"
 L["TEMPLATE_CODE_T"] = "Total"
+L["TEMPLATE_CODE_M"] = "Miss, dodge, parry, and so on"
 
 -- Kinds of trigger (design document 4.9)
 L["TRIGGER_KIND_USABLE"] = "Ability usable"
@@ -141,7 +172,7 @@ L["TRIGGER_KIND_COOLDOWN"] = "Cooldown ready"
 L["PRESET_MSBT"] = "MSBT"
 L["PRESET_MSBT_DESC"] = "Mik's Scrolling Battle Text layout."
 L["PRESET_LARYISLAND"] = "LaryIsland's Config"
-L["PRESET_LARYISLAND_DESC"] = "LaryIsland's own MSBT setup."
+L["PRESET_LARYISLAND_DESC"] = "The author's own MSBT setup."
 
 -- Area names the presets give (players rename them)
 L["AREA_NAME_MAIN"] = "Combat Text"
@@ -211,10 +242,12 @@ L["EDITMODE_STICKY_BEHAVIOUR"] = "Sticky Effect"
 L["EDITMODE_ALIGN"] = "Alignment"
 -- Edit Mode's own panel gets a switch of CTX's (as its Damage Meter and the rest have), docked under it.
 L["EDITMODE_SHOW_AREAS"] = "Combat Text Areas"
+L["EDITMODE_SHOW_AREAS_DESC"] = "Areas save as soon as they're moved,\nso %s doesn't undo it and %s doesn't light up."
 L["EDITMODE_STAGGER"] = "Stagger"
 L["EDITMODE_STAGGER_DESC"] = "Damage, miss, dodge, parry, and evade messages\nshift sideways a small amount at random."
 L["EDITMODE_ICONS"] = "Icons"
 L["EDITMODE_DURATION"] = "Duration"
+L["EDITMODE_STICKY_DURATION"] = "Sticky Duration"
 -- The duration slider's value, in seconds.
 L["EDITMODE_SECONDS"] = "%.1fs"
 
@@ -296,6 +329,11 @@ L["POPUP_UNKNOWN_SPELL"] = "Spell %d" -- a spell the game has no name for, by it
 -- An event type Blizzard's own options switch off; followed by where the switch is (POPUP_GAME_SETTING_PATH)
 L["POPUP_GAME_SETTING_OFF"] = "Turned off in Blizzard's Combat options:"
 L["POPUP_GAME_SETTING_PATH"] = "%s > %s" -- Blizzard's menu, then its switch: "Text on Me > Auras Gained/Lost"
+-- An outgoing event type while Outgoing Text (OPT_OUTGOING) is off, and while it's on but its fonts don't fit the game's
+-- language, a heal and an auto attack one.
+L["POPUP_OUTGOING_OFF"] = "Turn on {Outgoing Text} in the options."
+L["POPUP_OUTGOING_LANGUAGE"] = "Not available in your game's language."
+L["POPUP_OUTGOING_SOLO"] = "Only shown while you're not in a group. The game doesn't say whose hits are whose, so other players' would show as yours."
 
 -- Adding and deleting triggers
 L["POPUP_ADD_TRIGGER"] = "Add Trigger"
@@ -336,8 +374,6 @@ L["OPT_SOUNDS_TIP"] = "Global toggle for event sounds."
 -- Icon zoom (Style): how the icons beside lines look. Its value shows an example icon.
 L["OPT_ICON_ZOOM"] = "Icon Zoom"
 L["OPT_ICON_ZOOM_VALUE"] = "%d%%"
--- Refusals, only if Blizzard's own ERR_NOT_IN_COMBAT is missing.
-L["OPT_IN_COMBAT"] = "You can't do that in combat."
 
 -- Options page: Blizzard's own combat text settings (design document 4.3). Their labels and tooltips are Blizzard's
 -- own strings; the lines below are fallbacks for those, and what CTX adds.
@@ -354,27 +390,54 @@ L["OPT_OFF"] = "Off"
 
 -- Options page: cooldowns (design document 4.4)
 L["OPT_HEADER_COOLDOWNS"] = "Cooldowns"
-L["OPT_COOLDOWN_SOURCE"] = "Spells"
-L["OPT_COOLDOWN_SOURCE_TIP"] = "Which spells show {Cooldown ready} when their cooldown ends."
-L["OPT_COOLDOWN_SOURCE_CDM"] = "Cooldown Manager's"
-L["OPT_COOLDOWN_SOURCE_CDM_TIP"] = "The spells on Blizzard's Cooldown Manager, you pick in its own settings."
-L["OPT_COOLDOWN_SOURCE_ALL"] = "Every spell"
-L["OPT_COOLDOWN_SOURCE_ALL_TIP"] = "Every spell in your spellbook that has a cooldown."
 L["OPT_COOLDOWN_MIN"] = "Shortest cooldown"
-L["OPT_COOLDOWN_MIN_TIP"] = "Spells with a shorter cooldown don't show {Cooldown ready}. Only for 'Every spell'."
+L["OPT_COOLDOWN_MIN_TIP"] = "Spells with a shorter cooldown don't show {Cooldown ready}."
 -- The shortest cooldown slider's value, in whole seconds.
 L["OPT_SECONDS"] = "%d s"
+L["OPT_COOLDOWN_CDM_ONLY"] = "Only Cooldown Manager spells"
+L["OPT_COOLDOWN_CDM_ONLY_TIP"] = "Only the spells on Blizzard's Cooldown Manager show {Cooldown ready}, as you arrange them in its own settings. Otherwise every spell in your spellbook with a cooldown does. Needs the Cooldown Manager turned on in the game's options."
+L["OPT_COOLDOWN_IGNORE"] = "Ignored spells"
+L["OPT_COOLDOWN_IGNORE_BUTTON"] = "Edit"
+L["OPT_COOLDOWN_IGNORE_TIP"] = "Spells that never show {Cooldown ready}, whatever the settings above."
+-- The ignored spells window.
+L["OPT_IGNORE_TITLE"] = "Ignored Spells"
+L["OPT_IGNORE_TEXT"] = "These spells never show {Cooldown ready}. Every rank of a spell is left out."
+
+-- Options page: Outgoing Text (design document 4.3)
+L["OPT_HEADER_OUTGOING"] = "Outgoing"
+-- Under the header, always shown.
+L["OPT_OUTGOING_NOTE"] = "To work, this adds a {Combat Text Extended} filter to your Combat Log tab, which has to stay selected."
+L["OPT_OUTGOING"] = "Outgoing Text"
+L["OPT_OUTGOING_TIP"] = "Shows the damage and healing you do, from your combat log. Auto attacks show as you swing, a moment before Blizzard's own numbers.\n\nApplies to every profile."
+-- The same where its fonts don't fit the game's language, so it works another way.
+L["OPT_OUTGOING_TIP_MATCHED"] = "Shows the damage you deal, auto attacks only while you're not in a group. Blizzard doesn't give addons this, so it's worked out from other events and can sometimes be wrong or missing.\n\nApplies to every profile."
+-- Added to that while it's on but another filter is selected in the Combat Log tab.
+L["OPT_OUTGOING_PAUSED"] = "Not running: pick {Combat Text Extended} in the Combat Log tab."
+-- The same where its filter isn't there to pick yet.
+L["OPT_OUTGOING_WAITING"] = "Not running: reload, and leave {Combat Text Extended} selected in the Combat Log tab."
+-- The popup after turning it on, with Blizzard's Reload UI button.
+L["OPT_OUTGOING_RELOAD"] = "{Outgoing Text} needs a reload to add its filter to your Combat Log tab."
+-- Under it: the font of the numbers, one of two.
+L["OPT_OUTGOING_FONT"] = "Number Font"
+L["OPT_OUTGOING_FONT_TIP"] = "Damage and healing numbers can only be in one of these, whatever your {Font} is."
+-- And a hit's other amounts after its damage, "1,234 (45 overkill)" (only the numbers outside English).
+L["OPT_SECOND_AMOUNTS"] = "Second Amounts"
+L["OPT_SECOND_AMOUNTS_TIP"] = "Shows how much of a hit was blocked, resisted, absorbed or overkill after its damage."
+-- The tooltip of its filter's button in the Combat Log tab.
+L["OUTGOING_FILTER_TIP"] = "Used by Combat Text Extended's Outgoing Text, which only works while this is selected."
+-- In chat, when a fight starts with another filter selected.
+L["OUTGOING_PAUSED"] = "{Outgoing Text} is paused: pick {Combat Text Extended} in the Combat Log tab to bring it back."
 
 -- Options page: presets (design document 1.1, 4.1). The presets' own names and descriptions are PRESET_ lines.
 L["OPT_HEADER_PRESETS"] = "Presets"
 L["OPT_HEADER_PRESETS_TIP"] = "A premade setup of areas, event types and text style."
-L["OPT_PRESET_USE"] = "Use"
+L["OPT_PRESET_COPY"] = "Copy to New Profile"
 -- After the MSBT preset: %s is Blizzard's switches it needs, one per line, in Blizzard's own words.
 L["OPT_PRESET_SWITCHES"] = "This preset shows text that Blizzard's combat text settings have off:\n\n%s\n\nTurn them on?"
 L["OPT_PRESET_SWITCHES_ON"] = "Turn On"
 L["OPT_PRESET_SWITCHES_NOT_NOW"] = "Not Now"
 -- %s the preset's name.
-L["OPT_PRESET_CONFIRM"] = "Set up the %s preset?\n\nYour areas, event types and text style are replaced."
+L["OPT_PRESET_NEW_TEXT"] = "Name the new profile for the %s preset."
 
 -- Profiles subpage (Options.lua, design document 4.2) ---------------------------------------------------------------
 L["PROFILE_PAGE"] = "Profiles"
@@ -392,7 +455,10 @@ L["PROFILE_DELETE"] = "Delete"
 L["PROFILE_DELETE_CONFIRM"] = "Delete the profile %s?"
 L["PROFILE_RESET"] = "Reset Profile"
 L["PROFILE_RESET_CONFIRM"] = "Reset the profile %s to the default settings?"
+L["PROFILE_HEADER_IMPORT_EXPORT"] = "Import/Export"
 L["PROFILE_EXPORT"] = "Export Profile"
+L["PROFILE_EXPORT_BUTTON"] = "Export"
+L["PROFILE_IMPORT_BUTTON"] = "Import"
 L["PROFILE_EXPORT_TEXT"] = "The profile %s as text, to keep or share. Ctrl+C to copy."
 L["PROFILE_EXPORT_FAILED"] = "The profile couldn't be turned into text."
 L["PROFILE_IMPORT"] = "Import Profile"

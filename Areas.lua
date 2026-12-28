@@ -26,21 +26,15 @@ local CRIT_START_HEIGHT = 30     -- Blizzard's CriticalHitMinHeight: a crit's he
 local FONT_HEIGHT = 64           -- CombatTextFont's own height; SetTextHeight scales from it
 local STAND_IN = "0"             -- readable text Blizzard's AddMessage measures in place of hidden text (Areas.Add)
 local ICON_GAP = 4
-local MIN_TEXT_SIZE = 6         -- a type's size offset never takes text below this
-local NO_SHIFT = 1e9            -- a stack Blizzard never reaches, so it never shifts a line sideways
-local ICON_ZOOM = 16 -- the options page's icon zoom: the percent of an icon cut off, half from each side
+local MIN_TEXT_SIZE = 6          -- a type's size offset never takes text below this
+local NO_SHIFT = 1e9             -- a stack Blizzard never reaches, so it never shifts a line sideways
+local ICON_ZOOM = 16             -- the options page's icon zoom: the percent of an icon cut off, half from each side
 local SCT_SETTING = "enableFloatingCombatText"
 
--- Blizzard's own area (the default one, Presets.lua), for anything a saved area lacks.
-local DEFAULTS = {
-	name = "Combat Text", width = 300, height = 250, style = "blizzard", direction = "up", behavior = false,
-	stickyStyle = "blizzard", stickyBehavior = false, align = "center", duration = 1.9, stickyDuration = 1.9,
-	fontSize = 25, icons = "left", stagger = true, overflow = "shift",
-}
+-- Blizzard's own area (the default one, Presets.lua), for anything a saved area lacks, and what new areas start from.
+local DEFAULTS = ns.DEFAULT_AREAS.main
 -- Where a new area starts in a layout it hasn't been placed in: beside Blizzard's, so the two don't overlap.
 local NEW_AREA_POSITION = { point = "CENTER", x = 350, y = 0 }
--- Blizzard's own place for its text (Presets.lua explains the numbers).
-local DEFAULT_POSITION = { point = "BOTTOM", x = 0, y = 295 }
 
 local JUSTIFY = { left = "LEFT", center = "CENTER", right = "RIGHT" }
 
@@ -49,16 +43,11 @@ local spare = {}         -- holders of deleted areas, waiting to be reused
 local order              -- cached Order(), nil when out of date
 local editing = false    -- Edit Mode is open
 local hiddenInEditMode = false -- the Edit Mode panel's Combat Text Areas is unticked (EditMode.lua)
-local reportedAddError = false
 
 local function Value(settings, field)
 	local value = settings and settings[field]
 	if value == nil then return DEFAULTS[field] end
 	return value
-end
-
-local function Wipe(t)
-	for key in pairs(t) do t[key] = nil end
 end
 
 function Areas.Ready()
@@ -122,6 +111,7 @@ local function ResetLine(_, line)
 	line:Hide()
 	line:ClearAllPoints()
 	line:SetAlpha(0)
+	line:SetFixedColor(false)
 	line.isCrit = nil
 	local icon = line.ctxIcon
 	if icon then
@@ -130,7 +120,7 @@ local function ResetLine(_, line)
 		local pool = engine and engine.ctxIcons
 		if pool then pool:Release(icon) end
 	end
-	if line.ctx then Wipe(line.ctx) end
+	if line.ctx then table.wipe(line.ctx) end
 end
 
 -- Fonts ------------------------------------------------------------------------------------------------------------------
@@ -157,7 +147,7 @@ function Areas.FontObject(path, outline, height)
 	local object = fontObjects[key]
 	if object == nil then
 		fontCount = fontCount + 1
-		object = CreateFont(addonName .. "Font" .. fontCount)
+		object = ns.NewFont("Font" .. fontCount)
 		object:CopyFontObject(CombatTextFont)
 		local ok, set = pcall(function() return object:SetFont(path, height, outline) end)
 		if not ok or set == false then object = false end
@@ -184,26 +174,46 @@ end
 -- A font string's height. The game's own fonts scale smoothly; any other font gets the object made at that size (the
 -- text height set to the same, in case the last one stays on the font string).
 function Areas.SetHeight(fontString, height)
+	fontString.ctxHeight = height
 	if fontString.ctxSized then
-		local object = Areas.FontObject(fontString.ctxFontPath, fontString.ctxFontOutline, height)
+		height = math.max(1, math.floor(height + 0.5))
+		local path, outline = fontString.ctxFontPath, fontString.ctxFontOutline
+		if ns.Digits.Is(path) then
+			local screen = select(2, GetPhysicalScreenSize())
+			path = ns.Digits.File(path, outline, height * fontString:GetEffectiveScale() * screen / 768)
+		end
+		local object = Areas.FontObject(path, outline, height)
 		if fontString.ctxObject ~= object then
 			fontString.ctxObject = object
 			fontString:SetFontObject(object)
 			if fontString.ctxShadow ~= nil then SetShadow(fontString, fontString.ctxShadow) end
 		end
-		height = math.max(1, math.floor(height + 0.5))
 	end
 	fontString:SetTextHeight(height)
 end
 
--- A font string's face and outline (path nil for the game's font), at a height.
+-- A font string's face and outline (path nil for the game's font, one of ns.Digits' for the digits fonts), at a height.
 function Areas.SetFont(fontString, path, outline, height)
-	local object = Areas.FontObject(path, outline)
 	fontString.ctxFontPath, fontString.ctxFontOutline = path, outline
-	fontString.ctxSized = object ~= CombatTextFont and object ~= CombatTextFontOutline
-	fontString.ctxObject = object
-	fontString:SetFontObject(object)
+	if ns.Digits.Is(path) then
+		fontString.ctxSized, fontString.ctxObject = true, nil
+	else
+		local object = Areas.FontObject(path, outline)
+		fontString.ctxSized = object ~= CombatTextFont and object ~= CombatTextFontOutline
+		fontString.ctxObject = object
+		fontString:SetFontObject(object)
+	end
 	Areas.SetHeight(fontString, height)
+end
+
+-- The profile's font, outline and shadow, on an engine (engine.ctxFont), for its new lines.
+local function UpdateFont(engine)
+	local profile = ns.profile or {}
+	local font = engine.ctxFont
+	font.path = profile.font and ns.Media.FontPath(profile.font) or nil
+	local outline = profile.outline
+	font.outline = (outline == "OUTLINE" or outline == "THICKOUTLINE") and outline or ""
+	font.shadow = profile.shadow ~= false
 end
 
 -- A line's SetAlpha, scaled by its colour's opacity (ctxOpacity, set in Areas.Add): Blizzard shows a line at 1 and
@@ -308,27 +318,22 @@ local function UpdateDisplayedMessages(engine)
 	ReleaseAll(engine)
 end
 
--- Fonts ------------------------------------------------------------------------------------------------------------------
-
-local function UpdateFont(engine)
-	local profile = ns.profile or {}
-	local font = engine.ctxFont
-	font.path = profile.font and ns.Media and ns.Media.FontPath and ns.Media.FontPath(profile.font) or nil
-	local outline = profile.outline
-	font.outline = (outline == "OUTLINE" or outline == "THICKOUTLINE") and outline or ""
-	font.shadow = profile.shadow ~= false
-end
-
 -- Engines ----------------------------------------------------------------------------------------------------------------
 
 -- Blizzard's AddMessage starts a new line below every line still near the start (above, going down), so a crit staying
 -- there would push moving text down past it. CTX stacks sticky and moving lines apart: while Areas.Add calls
 -- AddMessage, engine.ctxStacking is the new line's kind (sticky or not) and only lines of that kind are listed.
-local stackingList = {}
+-- Otherwise (Blizzard's OnUpdate) it lists a copy: OnUpdate releases finished lines inside its loop, which removes them
+-- from the live list, so the line after each one would skip that frame's update and visibly stall.
+local stackingList, updateList = {}, {}
 local function EnumerateActiveFontStrings(engine)
 	local kind = engine.ctxStacking
-	if kind == nil then return ipairs(engine.activeFontStrings) end
-	for i = #stackingList, 1, -1 do stackingList[i] = nil end
+	if kind == nil then
+		table.wipe(updateList)
+		for i, line in ipairs(engine.activeFontStrings) do updateList[i] = line end
+		return ipairs(updateList)
+	end
+	table.wipe(stackingList)
 	for _, line in ipairs(engine.activeFontStrings) do
 		local ctx = line.ctx
 		if ((ctx and ctx.sticky) or false) == kind then stackingList[#stackingList + 1] = line end
@@ -409,7 +414,7 @@ end
 local function EnsurePlaced(record, settings)
 	local holder = record.holder
 	if holder:GetNumPoints() > 0 then return end
-	local position = type(settings.default) == "table" and settings.default or DEFAULT_POSITION
+	local position = type(settings.default) == "table" and settings.default or DEFAULTS.default
 	holder:SetPoint(position.point or "CENTER", UIParent, position.point or "CENTER", position.x or 0, position.y or 0)
 end
 
@@ -504,8 +509,12 @@ end
 
 -- Adding text ------------------------------------------------------------------------------------------------------------
 
+-- How much of the room a number in the enemy's name takes moves the damage's number, by alignment.
+local NAME_SHARE = { left = 1, center = 0.5, right = 0 }
+
 -- Every line's scroll function: the line's style (normal or sticky) does the moving; this keeps the icon faded with
--- its text and gives a Blizzard crit the area's crit size once Blizzard's grow and shrink is over (it clears isCrit).
+-- its text, gives a Blizzard crit the area's crit size once Blizzard's grow and shrink is over (it clears isCrit), and
+-- moves a combat log line's number back to where it belongs.
 LineScroll = function(engine, line)
 	local ctx = line.ctx
 	local scroll = ctx and ctx.scroll
@@ -533,6 +542,7 @@ LineScroll = function(engine, line)
 	end
 	local icon = line.ctxIcon
 	if icon then icon:SetAlpha(ns.Styles.FadeAlpha(line.scrollTime) * (ctx and ctx.alpha or 1)) end
+	if ctx and ctx.nameWidth then x = x - ctx.nameWidth * line.ctxHeight * NAME_SHARE[ctx.align] end
 	return x + (ctx and ctx.iconShift or 0), y
 end
 
@@ -581,8 +591,9 @@ local function AddIcon(engine, line, texture, settings)
 end
 
 -- How much of each side of an icon is cut off (the options page's Zoom), for lines and the options page's example.
-function Areas.IconCrop()
-	local zoom = tonumber((ns.profile or {}).iconZoom) or ICON_ZOOM
+-- zoom: a zoom to show (the options page's slider while it's moved); nil for the profile's.
+function Areas.IconCrop(zoom)
+	zoom = tonumber(zoom or (ns.profile or {}).iconZoom) or ICON_ZOOM
 	return math.min(math.max(zoom, 0), 90) / 200
 end
 
@@ -600,8 +611,9 @@ local function Reclaim(engine)
 	end
 end
 
--- line = { text, r, g, b, crit, sticky, staggered, icon, sizeOffset, font, outline } (Router.lua). crit: Blizzard shows it as a crit
--- (a sticky crit grows and shrinks); sticky: it stays in place. The table isn't kept.
+-- line = { text, r, g, b, a, fixedColor, crit, sticky, staggered, icon, sizeOffset, font, outline, nameWidth }
+-- (Router.lua). fixedColor: colours written in the text are ignored; crit: Blizzard shows it as a crit (a sticky crit
+-- grows and shrinks); sticky: it stays in place; nameWidth: from Digits.NameWidth. The table isn't kept.
 -- Returns true when the line is showing.
 function Areas.Add(areaID, line)
 	local record = Areas.list[areaID] or Areas.list[Areas.Fallback()]
@@ -633,16 +645,13 @@ function Areas.Add(areaID, line)
 	local push = not sticky and Value(settings, "overflow") == "push" and engine.ctxStyle and engine.ctxStyle.stacks
 	engine.ctxStacking = push and "none" or sticky
 	-- Stagger off: the area's lines don't move sideways at random (Blizzard's damage and misses do, by 10 either way).
-	local staggered = Value(settings, "stagger") ~= false and line.staggered or nil
+	local staggered = Value(settings, "stagger") and line.staggered or nil
 	local ok, err = pcall(engine.AddMessage, engine, hidden and STAND_IN or text, LineScroll, line.r, line.g, line.b,
 		displayType, staggered)
 	engine.ctxStacking = nil
 	if not ok then
 		Reclaim(engine)
-		if not reportedAddError then
-			reportedAddError = true
-			ns.ReportError("Areas.Add", err)
-		end
+		ns.ReportError("Areas.Add", err)
 		return false
 	end
 	if #active <= before then return false end
@@ -656,12 +665,15 @@ function Areas.Add(areaID, line)
 
 	-- A type's own font and outline (false for the area's). "game" is the game's combat text font, whatever the area
 	-- uses; the next line to use this font string gets the area's again from InitializeFontString.
+	local digits = ns.Digits.Is(line.font)
 	if line.font or line.outline then
 		local font = engine.ctxFont
 		local path = font.path
 		if line.font == "game" then
 			path = nil
-		elseif line.font and ns.Media and ns.Media.FontPath then
+		elseif digits then
+			path = line.font
+		elseif line.font then
 			path = ns.Media.FontPath(line.font)
 		end
 		-- A new font object starts at its own height; AddMessage had set Blizzard's (crits 30, the rest 25).
@@ -680,6 +692,7 @@ function Areas.Add(areaID, line)
 	local duration = Value(settings, sticky and "stickyDuration" or "duration")
 	ctx.duration = type(duration) == "number" and duration > 0 and duration or DEFAULTS.duration
 	ctx.align = engine.ctxAlign
+	ctx.nameWidth = line.nameWidth
 	-- The area's text size plus the type's offset (-4: four smaller; crit types start at +5, Blizzard's 30 against
 	-- 25). In the engine's units, as its scale already gives the area's size.
 	ctx.h = MESSAGE_HEIGHT
@@ -697,6 +710,15 @@ function Areas.Add(areaID, line)
 		fontString.isCrit = nil
 		Areas.SetHeight(fontString, ctx.h)
 	end
+	-- A combat log line isn't shown before its font works, as another would show the whole sentence.
+	if digits then
+		if not ns.Digits.Works(fontString, ctx.ownPop and CRIT_START_HEIGHT or ctx.h) then
+			engine:ReleaseFontString(fontString)
+			return false
+		end
+		fontString:SetFixedColor(line.fixedColor == true)
+		fontString:SetText(text)
+	end
 
 	if style.place then style.place(engine, fontString) end
 	if push then ns.Styles.KeepApart(engine, fontString) end
@@ -707,19 +729,6 @@ function Areas.Add(areaID, line)
 end
 
 -- Adding, renaming and deleting areas ----------------------------------------------------------------------------------
-
-local function Copy(value)
-	if type(value) ~= "table" then return value end
-	local copy = {}
-	for key, v in pairs(value) do copy[key] = Copy(v) end
-	return copy
-end
-
--- The default area, which new areas start from.
-local function Template()
-	local area = ns.DEFAULT_AREAS and ns.DEFAULT_AREAS.main
-	return type(area) == "table" and area or DEFAULTS
-end
 
 -- IDs are "area" .. n, never reused within a profile (types may still point at a deleted area's ID), so the last
 -- number used is kept in the profile.
@@ -739,10 +748,10 @@ function Areas.New(name)
 	if not profile then return nil end
 	profile.areas = profile.areas or {}
 	local id = NextID(profile)
-	local settings = Copy(Template())
+	local settings = ns.Copy(DEFAULTS)
 	settings.name = type(name) == "string" and name ~= "" and name or L.AREA_DEFAULT_NAME
 	settings.positions = {}
-	settings.default = Copy(NEW_AREA_POSITION)
+	settings.default = ns.Copy(NEW_AREA_POSITION)
 	profile.areas[id] = settings
 	ns.Fire("AREAS_CHANGED", id)
 	return id

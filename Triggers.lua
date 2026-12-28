@@ -33,11 +33,7 @@ local function Accessible(value)
 	return true
 end
 
-local function PlainID(id)
-	id = tonumber(id)
-	if not id or ns.IsSecret(id) or id <= 0 then return nil end
-	return id
-end
+local PlainID = ns.SpellID
 
 local function SpellName(id)
 	local name = ns.Readable(C_Spell.GetSpellName(id))
@@ -94,9 +90,9 @@ local function MessageFor(settings, name)
 	if not name then return nil end
 	return L.TRIGGERS_MESSAGE:format(name)
 end
+Triggers.MessageFor = MessageFor -- the Event Types popup's preview, so it says what fires
 
 local function Fire(t, id, name, icon)
-	if not (ns.Router and ns.Router.Show) then return end
 	local message = MessageFor(t.settings, name)
 	t.lastFired = GetTime()
 	ns.Router.Show("TRIGGER", { s = name }, {
@@ -122,8 +118,7 @@ local function CheckUsable(t)
 		if ok and Accessible(usable) and Accessible(noPower) then
 			read = true
 			if usable == true or noPower == true then
-				local onCooldown = ns.Cooldowns and ns.Cooldowns.IsOnCooldown and ns.Cooldowns.IsOnCooldown(id)
-				if onCooldown ~= true then
+				if ns.Cooldowns.IsOnCooldown(id) ~= true then
 					usableID = id
 					break
 				end
@@ -254,7 +249,7 @@ local function Rebuild()
 
 	if profile.enabled ~= false then
 		local builtin = saved.builtin or {}
-		for _, def in ipairs(ns.BUILTIN_TRIGGERS or {}) do
+		for _, def in ipairs(ns.BUILTIN_TRIGGERS) do
 			Add(builtin[def.key], def)
 		end
 		for _, settings in ipairs(saved.custom or {}) do
@@ -337,7 +332,7 @@ function Triggers.List(showAllClasses)
 	local class = PlayerClass()
 	local saved = profile.triggers or {}
 	local builtin = saved.builtin or {}
-	for _, def in ipairs(ns.BUILTIN_TRIGGERS or {}) do
+	for _, def in ipairs(ns.BUILTIN_TRIGGERS) do
 		local settings = builtin[def.key]
 		if settings and (showAllClasses or ClassMatches(def.classes, class)) then
 			list[#list + 1] = { key = def.key, settings = settings, def = def, builtin = true }
@@ -351,8 +346,6 @@ function Triggers.List(showAllClasses)
 	return list
 end
 
--- The message an entry from List shows (for the Event Types popup): the player's own, or the default from the name of
--- its spell (for a built-in with several, the first the player knows).
 -- Fires one of the player's triggers that's on, picked at random, with its own settings (test mode). False if none.
 function Triggers.Sample()
 	local on = {}
@@ -367,22 +360,10 @@ function Triggers.Sample()
 	return true
 end
 
-function Triggers.Message(entry)
-	if type(entry) ~= "table" then return nil end
-	local spells = Spells(entry.settings or {}, entry.def)
-	local id = spells[1]
-	-- IsPlayerSpell is only a deprecation shim on Forever (there when loadDeprecationFallbacks is on), so the spellbook's
-	-- own check comes first.
-	local known = C_SpellBook and C_SpellBook.IsSpellKnown and function(spellID)
-		return C_SpellBook.IsSpellKnown(spellID, Enum.SpellBookSpellBank.Player)
-	end or IsPlayerSpell
-	if known then
-		for _, own in ipairs(spells) do
-			if known(own) then id = own break end
-		end
-	end
-	return MessageFor(entry.settings, id and SpellName(id))
-end
+-- What a trigger the player adds starts as, besides its kind, spell and class (also its Reset To Default).
+Triggers.NEW_SETTINGS = {
+	enabled = true, message = false, color = { r = 1, g = 1, b = 0 }, sound = false, area = false, sticky = true,
+}
 
 -- A new trigger of the player's own for the current class. Returns its settings, or nil if the kind or spell is wrong.
 function Triggers.Add(kind, spellID)
@@ -392,17 +373,10 @@ function Triggers.Add(kind, spellID)
 	profile.triggers = profile.triggers or {}
 	profile.triggers.custom = profile.triggers.custom or {}
 	local class = PlayerClass()
-	local settings = {
-		kind = kind,
-		spell = id,
-		classes = class and { class } or {},
-		enabled = true,
-		message = false,
-		color = { r = 1, g = 1, b = 0 },
-		sound = false,
-		area = false,
-		sticky = true,
-	}
+	local settings = ns.Copy(Triggers.NEW_SETTINGS)
+	settings.kind = kind
+	settings.spell = id
+	settings.classes = class and { class } or {}
 	table.insert(profile.triggers.custom, settings)
 	Triggers.Changed()
 	return settings
@@ -437,13 +411,15 @@ ns.OnUnit("UNIT_POWER_FREQUENT", "player", QueueUsable)
 ns.OnUnit("UNIT_AURA", "player", RunAuras)
 
 -- A cooldown ending (seen by the 0.1 s check, between events) can make an ability usable.
-if ns.Cooldowns and ns.Cooldowns.OnReady then
-	ns.Cooldowns.OnReady(QueueUsable)
-end
+ns.Cooldowns.OnReady(QueueUsable)
 
-for _, name in ipairs({ "DB_READY", "LOGIN", "SETTINGS_CHANGED", "TRIGGERS_CHANGED" }) do
+for _, name in ipairs({ "DB_READY", "LOGIN", "TRIGGERS_CHANGED" }) do
 	ns.Listen(name, Rebuild)
 end
+-- Triggers only read the profile's own trigger list, so of the other settings only a whole new profile (nil) matters.
+ns.Listen("SETTINGS_CHANGED", function(what)
+	if what == nil then Rebuild() end
+end)
 -- Spell names (for matching Blizzard's alerts) and known ranks change with the spellbook.
 ns.On("SPELLS_CHANGED", Rebuild)
 ns.On("PLAYER_ENTERING_WORLD", Rebuild)

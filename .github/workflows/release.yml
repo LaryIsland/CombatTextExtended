@@ -1,0 +1,57 @@
+# Packages the addon with the BigWigs packager when a tag is pushed, and
+# publishes the package as a GitHub release.
+name: Package and release
+
+on:
+  push:
+    tags:
+      - '**'
+
+# Creating the GitHub release needs write access to the repository's contents.
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+
+    # Uploading to CurseForge needs the CF_API_KEY repository secret and the
+    # project ID in the TOC (## X-Curse-Project-ID).
+    env:
+      CF_API_KEY: ${{ secrets.CF_API_KEY }}
+      GITHUB_OAUTH: ${{ secrets.GITHUB_TOKEN }}
+
+    steps:
+      # The whole history is needed for the automatic changelog.
+      - name: Clone project
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      # The packager needs Subversion to fetch the Ace3 externals in .pkgmeta from WowAce.
+      - name: Install Subversion
+        run: sudo apt-get update && sudo apt-get install -y subversion
+
+      # The release notes (CurseForge, and the GitHub release) show only the newest
+      # three versions from CHANGELOG.md, without its title (the page already names
+      # the addon), and a link to the whole file on the default branch when older
+      # ones were left out. .pkgmeta points the packager at this copy and
+      # keeps it out of the zip, which carries the full CHANGELOG.md.
+      - name: Trim the release notes
+        env:
+          FULL_CHANGELOG: ${{ github.server_url }}/${{ github.repository }}/blob/HEAD/CHANGELOG.md
+        run: |
+          awk -v keep=3 -v full="$FULL_CHANGELOG" '
+            /^## / { n++ }
+            n == 0 { next }
+            n > keep { cut = 1; next }
+            { print }
+            END { if (cut) printf "\n[Full changelog](%s)\n", full }
+          ' CHANGELOG.md > CHANGELOG-recent.md
+
+      # The file name and upload label leave out the game type the packager adds
+      # by default ({classic}, which would be "-forever").
+      - name: Package and release
+        uses: BigWigsMods/packager@v2
+        with:
+          args: -n "{package-name}-{project-version}{nolib}:{project-version}{nolib}"

@@ -13,7 +13,7 @@ local Router = {}
 ns.Router = Router
 
 local SCT_SETTING = "enableFloatingCombatText"
-local REDUCTION_SETTING = "floatingCombatTextDamageReduction_v2"
+local REDUCTION_SETTING = ns.REDUCTION_SETTING
 -- The question mark icon, for samples of CTX's own types (which show the spell's or item's icon for real).
 local SAMPLE_ICON = "Interface\\Icons\\INV_Misc_QuestionMark"
 
@@ -26,7 +26,7 @@ local line = {}
 function Router.Active()
 	local profile = ns.profile
 	if not profile or profile.enabled == false then return false end
-	if not (ns.Areas and ns.Areas.Ready and ns.Areas.Ready()) then return false end
+	if not ns.Areas.Ready() then return false end
 	return ns.GameSetting(SCT_SETTING)
 end
 local Active = Router.Active
@@ -44,24 +44,10 @@ local function Enabled(def, settings)
 	return def.defaultEnabled ~= false
 end
 
--- The game's own switch for the type is on (a type behind several is on when any of them is). Only for samples:
--- Blizzard's messages have already passed it.
-local function GameShows(def)
-	if def.gameSettings then
-		for _, cvar in ipairs(def.gameSettings) do
-			if ns.GameSetting(cvar) then return true end
-		end
-		return false
-	end
-	if def.gameSetting then return ns.GameSetting(def.gameSetting) end
-	return true
-end
-
 -- The area, or the first area when there's none or it was deleted.
 local function AreaOf(id)
-	local list = ns.Areas and ns.Areas.list
-	if id and list and list[id] then return id end
-	return ns.Areas and ns.Areas.Fallback and ns.Areas.Fallback()
+	if id and ns.Areas.list[id] then return id end
+	return ns.Areas.Fallback()
 end
 
 -- Colours are { r, g, b } or { r = , g = , b = } (triggers).
@@ -78,7 +64,6 @@ local function Alpha(color)
 	if type(a) == "number" and a >= 0 and a < 1 then return a end
 	return 1
 end
-Router.Alpha = Alpha
 
 -- A CTX type copying a chat type's colour uses the player's own chat colour for it.
 local function DefaultColor(def)
@@ -101,9 +86,10 @@ end
 
 -- The Remove < > option (design document 4.2): the game's and CTX's own wording without the < > around names
 -- ("<Shield Wall>" shows as "Shield Wall"). The player's own text keeps whatever they wrote.
-local function NoBrackets()
+function Router.NoBrackets()
 	return ns.profile and ns.profile.noBrackets == true
 end
+local NoBrackets = Router.NoBrackets
 
 -- A default wording as the option says: without its < > when the option is on. Hidden text is left as it is.
 function Router.Wording(text)
@@ -115,32 +101,37 @@ local Wording = Router.Wording
 -- The template a type starts from with these values: the partial block, absorb or resist form when there's an amount
 -- reduced (samples and CTX's own text; Blizzard's messages say which form they are themselves).
 local function DefaultTemplate(def, values)
-	if def.partialTemplate and values and values.r ~= nil then return Wording(def.partialTemplate) end
+	if def.partialTemplate and values and ns.Present(values.r) then return Wording(def.partialTemplate) end
 	return Wording(def.template)
 end
 
 -- style: the type's settings, for its text size offset, font and outline (false: the area's), and its colour's
--- opacity. alpha: an opacity of its own (a trigger's colour), instead of the type's.
-local function Send(areaID, text, r, g, b, sticky, crit, staggered, icon, style, alpha)
-	if areaID == nil or not (ns.Areas and ns.Areas.Add) then return false end
+-- opacity. def: the type itself, if it may be one with a font of its own (Digits.lua); a combat log line then has its
+-- school's colour written in it, which is only for types that show it. alpha: an opacity of its own (a trigger's
+-- colour), instead of the type's. nameWidth: Digits.NameWidth's. more: Digits.Marks's.
+local function Send(areaID, text, r, g, b, sticky, crit, staggered, icon, style, def, alpha, nameWidth, more)
+	if areaID == nil then return false end
 	line.text, line.r, line.g, line.b = text, r, g, b
 	line.a = alpha or Alpha(style.color)
+	local digits = def and ns.Digits.For(def, more)
+	line.fixedColor = digits ~= nil and not (def.schoolColor and not style.color)
 	line.sticky, line.crit, line.staggered = sticky, crit, staggered
-	line.icon = icon
-	line.sizeOffset, line.font, line.outline = style.sizeOffset or nil, style.font or nil, style.outline or nil
+	line.icon, line.nameWidth = icon, nameWidth
+	line.sizeOffset, line.outline = style.sizeOffset or nil, style.outline or nil
+	line.font = digits or style.font or nil
 	local shown = ns.Areas.Add(areaID, line)
 	line.text = nil
 	return shown
 end
 
 -- A sound plays at most once in SOUND_GAP seconds: a burst of heal ticks or hits with the same sound plays it once,
--- not stacked. Samples (force) always play.
+-- not stacked.
 local SOUND_GAP = 0.2
 local lastPlayed = {}
-local function PlaySound(value, force)
-	if not (value and ns.Media and ns.Media.Play) then return end
+local function PlayTypeSound(value)
+	if not value then return end
 	local now = GetTime()
-	if not force and lastPlayed[value] and now - lastPlayed[value] < SOUND_GAP then return end
+	if lastPlayed[value] and now - lastPlayed[value] < SOUND_GAP then return end
 	lastPlayed[value] = now
 	ns.Media.Play(value)
 end
@@ -152,7 +143,7 @@ end
 -- a half-filled one. The template is the player's own text, so it can be searched.
 local function Fills(def, template, values)
 	for _, code in ipairs(def.requires or EMPTY) do
-		if template:find("%" .. code, 1, true) and (values == nil or values[code] == nil) then return false end
+		if template:find("%" .. code, 1, true) and not (values and ns.Present(values[code])) then return false end
 	end
 	return true
 end
@@ -186,9 +177,9 @@ end
 function Router.FromBlizzard(feedType, message, r, g, b, displayType, isStaggered, data, arg3, arg4)
 	if type(feedType) ~= "string" or not Active() then return end
 	if ns.IsSecret(displayType) then displayType = nil end
-	local feed = ns.FEED and ns.FEED[feedType]
+	local feed = ns.FEED[feedType]
 	local typeKey = ShownAsDamage(feedType, displayType) or (feed and feed.type)
-	local def = typeKey and ns.TYPE and ns.TYPE[typeKey]
+	local def = typeKey and ns.TYPE[typeKey]
 	if not def then return end
 	local settings = TypeSettings(typeKey)
 	if not Enabled(def, settings) then return end
@@ -240,17 +231,24 @@ function Router.FromBlizzard(feedType, message, r, g, b, displayType, isStaggere
 
 	local sticky, crit = Sticky(settings.sticky, displayType)
 	if Send(AreaOf(settings.area), text, r, g, b, sticky, crit, isStaggered, nil, settings) then
-		PlaySound(settings.sound)
+		PlayTypeSound(settings.sound)
 	end
 end
 
 -- CTX's own text -------------------------------------------------------------------------------------------------------
 
+-- The player's own template for one of CTX's types, or nil. The digits fonts would hide its words.
+local function OwnTemplate(def, settings)
+	local template = settings and settings.template
+	if type(template) == "string" and template ~= "" and not ns.Digits.For(def) then return template end
+	return nil
+end
+
 -- typeKey: one of CTX's own types, or TRIGGER. values: readable. extra (all optional) = { icon, color, sound, area,
--- sticky, message }; triggers pass their own settings, and their message instead of the type's template.
+-- sticky, message, nameWidth, more }; triggers pass their own settings, and their message instead of the type's template.
 function Router.Show(typeKey, values, extra)
 	if not Active() then return false end
-	local def = ns.TYPE and ns.TYPE[typeKey]
+	local def = ns.TYPE[typeKey]
 	if not def then return false end
 	local settings = TypeSettings(typeKey)
 	if settings and settings.enabled == false then return false end
@@ -259,8 +257,7 @@ function Router.Show(typeKey, values, extra)
 
 	local template = extra.message
 	if type(template) ~= "string" or template == "" then
-		template = type(settings.template) == "string" and settings.template ~= "" and settings.template
-			or DefaultTemplate(def, values)
+		template = OwnTemplate(def, settings) or DefaultTemplate(def, values)
 	end
 	local text = ns.Format.Build(template, values)
 	if text == nil then return false end
@@ -281,22 +278,20 @@ function Router.Show(typeKey, values, extra)
 	local area = extra.area or settings.area
 	if not extra.area and def.internal then area = (TypeSettings("SPELL_ACTIVE") or EMPTY).area end
 
-	if not Send(AreaOf(area), text, r, g, b, sticky, crit, nil, extra.icon, settings,
-			extra.color and Alpha(extra.color) or nil) then
+	if not Send(AreaOf(area), text, r, g, b, sticky, crit, def.staggered, extra.icon, settings, def,
+			extra.color and Alpha(extra.color) or nil, extra.nameWidth, extra.more) then
 		return false
 	end
 	if extra.sound ~= nil then
-		PlaySound(extra.sound)
+		PlayTypeSound(extra.sound)
 	else
-		PlaySound(settings.sound)
+		PlayTypeSound(settings.sound)
 	end
 	return true
 end
 
 -- Samples and previews -------------------------------------------------------------------------------------------------
 
--- A type's text with its sample values: the player's template, or the type's own. Blizzard's messages group digits,
--- so its unchanged templates do too; CTX's own types and changed templates follow the profile's number format.
 -- A type's sample values, and the colour the game would give them: the player's own where the type can work it out
 -- (power gains show the player's power, in its colour), else the catalogue's.
 -- preview: for the Event Types popup, which wants the same sample each time it redraws (not a new spell each time).
@@ -308,20 +303,35 @@ local function SampleValues(def, preview)
 	return def.sample or EMPTY, nil, nil
 end
 
+-- A type's text with its sample values: the player's template, or the type's own. Blizzard's messages and combat log
+-- lines group digits, so those types' own templates do too; the rest follow the profile's number format.
 local function SampleText(def, settings, preview)
 	local values, color, icon = SampleValues(def, preview)
-	local template = settings and settings.template
+	local template, digits = OwnTemplate(def, settings), ns.Digits.For(def)
 	local numbers
-	if type(template) ~= "string" or template == "" then
+	if not template then
 		template = DefaultTemplate(def, values)
-		if not def.own then numbers = "grouped" end
+		if digits or not def.own then numbers = "grouped" end
 	end
-	return ns.Format.Build(template, values, numbers), color, icon
+	local text = ns.Format.Build(template, values, numbers)
+	-- Second amounts on: overkill, on some samples as on some hits.
+	if ns.OutgoingOn() and digits and digits ~= ns.Digits.FONT and (preview or math.random(3) == 1) then
+		text = text .. TEXT_MODE_A_STRING_RESULT_OVERKILLING:format(45)
+	end
+	return text, color, icon
+end
+
+-- A sample's colour: the player's, else the sample's own (a power gain's power colour), else the type's.
+local function SampleColor(def, settings, sampleColor)
+	local r, g, b = Unpack(settings.color)
+	if not r and sampleColor and sampleColor.r then r, g, b = sampleColor.r, sampleColor.g, sampleColor.b end
+	if not r then r, g, b = DefaultColor(def) end
+	return r, g, b
 end
 
 -- The text a type would show (the Event Types popup's preview). Always readable.
 function Router.PreviewText(typeKey)
-	local def = ns.TYPE and ns.TYPE[typeKey]
+	local def = ns.TYPE[typeKey]
 	if not def then return "" end
 	return (SampleText(def, TypeSettings(typeKey), true)) or ""
 end
@@ -329,8 +339,8 @@ end
 -- The colour a type's preview shows in: the player's, Blizzard's for its sample (a power gain's power colour), or the
 -- type's own.
 function Router.PreviewColor(typeKey)
-	local def = ns.TYPE and ns.TYPE[typeKey]
-	if not def then return 1, 1, 1 end
+	local def = ns.TYPE[typeKey]
+	if not def then return 1, 1, 1, 1 end
 	local own = (TypeSettings(typeKey) or EMPTY).color
 	local r, g, b = Unpack(own)
 	if r then return r, g, b, Alpha(own) end
@@ -344,7 +354,7 @@ end
 -- mode's (live) play the type's sound too.
 function Router.Sample(typeKey, live)
 	if not Active() then return false end
-	local def = ns.TYPE and ns.TYPE[typeKey]
+	local def = ns.TYPE[typeKey]
 	if not def then return false end
 	local settings = TypeSettings(typeKey)
 	if not Enabled(def, settings) then return false end
@@ -352,28 +362,26 @@ function Router.Sample(typeKey, live)
 	local text, sampleColor, sampleIcon = SampleText(def, settings)
 	if text == nil then return false end
 
-	local r, g, b = Unpack(settings.color)
-	if not r and sampleColor and sampleColor.r then r, g, b = sampleColor.r, sampleColor.g, sampleColor.b end
-	if not r then r, g, b = DefaultColor(def) end
+	local r, g, b = SampleColor(def, settings, sampleColor)
 	local sticky, crit = Sticky(settings.sticky, def.sticky and "crit" or nil)
 	local info = CombatTextTypeInfo and CombatTextTypeInfo[typeKey]
-	local staggered = info and info.isStaggered or nil
+	local staggered = def.staggered or info and info.isStaggered or nil
 	local area = def.internal and (TypeSettings("SPELL_ACTIVE") or EMPTY).area or settings.area
-	local icon = def.own and (sampleIcon or SAMPLE_ICON) or nil
-	if not Send(AreaOf(area), text, r, g, b, sticky, crit, staggered, icon, settings) then return false end
-	if live then PlaySound(settings.sound) end
+	local icon = def.own and def.icon ~= false and (sampleIcon or SAMPLE_ICON) or nil
+	if not Send(AreaOf(area), text, r, g, b, sticky, crit, staggered, icon, settings, def) then return false end
+	if live then PlayTypeSound(settings.sound) end
 	return true
 end
 
--- Shows one of the types that go to this area, picked at random from those that would show (CTX's switch and the
--- game's both on). An area nothing goes to yet shows its own name in white, so it can still be placed and styled.
+-- Shows one of the types that go to this area, picked at random from those that would show (its own switch on, and
+-- ns.CanShow). An area nothing goes to yet shows its own name in white, so it can still be placed and styled.
 local candidates = {}
 function Router.SampleArea(areaID)
 	if areaID == nil or not Active() then return false end
 	local n = 0
-	for _, def in ipairs(ns.TYPES or EMPTY) do
+	for _, def in ipairs(ns.TYPES) do
 		local settings = TypeSettings(def.key)
-		if Enabled(def, settings) and GameShows(def) and AreaOf(settings and settings.area) == areaID then
+		if Enabled(def, settings) and ns.CanShow(def) and AreaOf(settings and settings.area) == areaID then
 			n = n + 1
 			candidates[n] = def.key
 		end
@@ -381,7 +389,7 @@ function Router.SampleArea(areaID)
 	local picked = n > 0 and candidates[math.random(n)] or nil
 	for i = 1, n do candidates[i] = nil end
 	if not picked then
-		local settings = ns.Areas and ns.Areas.Settings and ns.Areas.Settings(areaID)
+		local settings = ns.Areas.Settings(areaID)
 		local name = settings and settings.name
 		if type(name) ~= "string" or name == "" then return false end
 		return Send(areaID, name, 1, 1, 1, false, false, nil, nil, EMPTY)
@@ -396,20 +404,18 @@ local burstRun = 0
 
 -- A type's sample as it would really show: text, colour and the type's own settings (for its size, font, outline).
 local function SampleLine(key)
-	local def = ns.TYPE and ns.TYPE[key]
+	local def = ns.TYPE[key]
 	if not def then return nil end
 	local settings = TypeSettings(key) or EMPTY
 	local text, sampleColor = SampleText(def, settings)
 	if text == nil then return nil end
-	local r, g, b = Unpack(settings.color)
-	if not r and sampleColor and sampleColor.r then r, g, b = sampleColor.r, sampleColor.g, sampleColor.b end
-	if not r then r, g, b = DefaultColor(def) end
+	local r, g, b = SampleColor(def, settings, sampleColor)
 	return text, r, g, b, settings
 end
 
 -- The sticky type the area shows (a crit type that goes there), or damage crits.
 local function StickyKey(areaID)
-	for _, def in ipairs(ns.TYPES or EMPTY) do
+	for _, def in ipairs(ns.TYPES) do
 		local settings = TypeSettings(def.key)
 		if def.sticky == true and not def.internal and Enabled(def, settings)
 			and AreaOf(settings and settings.area) == areaID then
@@ -430,7 +436,7 @@ function Router.SampleBurst(areaID, kind)
 			if run ~= burstRun or not Active() then return end
 			if kind == "sticky" then
 				local text, r, g, b, settings = SampleLine(stickyKey)
-				if text then Send(areaID, text, r, g, b, true, true, nil, nil, settings) end
+				if text then Send(areaID, text, r, g, b, true, true, nil, nil, settings, ns.TYPE[stickyKey]) end
 				return
 			end
 			-- One of the player's tracked spells each time, in the cooldown type's text and colour.

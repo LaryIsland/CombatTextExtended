@@ -14,3 +14,19 @@ externals:
   libs/LibEditMode:
     url: https://github.com/p3lim-wow/LibEditMode
     tag: 18
+
+# The development probes (/ctx probe): the TOC leaves them out with #@do-not-package@, and this keeps the files out of
+# the zip. Images holds the README's animations.
+ignore:
+  - Probe.lua
+  - OutgoingProbe.lua
+  - LanguageLines.lua
+  - LanguageProbe.lua
+  - Images
+  - CHANGELOG-recent.md
+
+# The release notes on CurseForge and GitHub, instead of a list of commit messages: the newest three versions of
+# CHANGELOG.md, cut by the release workflow (.github/workflows/release.yml) before it runs the packager.
+manual-changelog:
+  filename: CHANGELOG-recent.md
+  markup-type: markdown

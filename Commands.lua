@@ -18,28 +18,24 @@ local commands = {}
 
 function commands.help()
 	for _, line in ipairs(HELP) do ns.Print(line) end
-	-- The probe is a development tool and isn't packaged, so it's only listed when it's there (and in English).
-	if ns.Probe and ns.Probe.Run then
-		ns.Print("/ctx probe start | stop | show - record and show what the client exposes for the beta checks")
-	end
+	--@do-not-package@
+	ns.Print("/ctx probe start | stop | show - record and show what the client exposes for the beta checks")
+	--@end-do-not-package@
 end
 
 function commands.types()
-	if ns.EventTypes and ns.EventTypes.Open then ns.EventTypes.Open() end
+	ns.EventTypes.Open()
 end
 
 function commands.test()
 	if ns.TestMode and ns.TestMode.Toggle then ns.TestMode.Toggle() end
 end
 
+--@do-not-package@
 function commands.probe(args)
-	if not (ns.Probe and ns.Probe.Run) then return commands.help() end
 	ns.Probe.Run(args)
 end
-
-local function OpenOptions()
-	if ns.Options and ns.Options.Open then ns.Options.Open() end
-end
+--@end-do-not-package@
 
 SLASH_COMBATTEXTEXTENDED1 = "/ctx"
 SLASH_COMBATTEXTEXTENDED2 = "/combattextextended"
@@ -52,6 +48,6 @@ SlashCmdList.COMBATTEXTEXTENDED = function(text)
 	elseif name then
 		commands.help()
 	else
-		OpenOptions()
+		ns.Options.Open()
 	end
 end

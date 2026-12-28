@@ -4,6 +4,7 @@ local L = ns.L
 -- The saved settings' defaults, and the presets players can start from (design document 1.1, 4.1).
 --   ns.PROFILE_DEFAULTS            AceDB profile defaults: everything but areas and the player's own triggers' entries
 --   ns.DEFAULT_AREAS               the areas a new or reset profile gets
+--   ns.AddOutgoingArea(profile)    while Outgoing Text is on, adds one for outgoing types without; its ID if it did
 --   ns.PRESETS / ns.PRESET[key]    ordered { key, label, description, areas, types, general, cooldowns? }
 --   ns.ApplyPresetAreas(profile, key)  writes a preset's areas (the defaults without one) into a profile, replacing any
 --   ns.ApplyPreset(key)            sets up the current profile's areas, event types and style as a preset
@@ -21,12 +22,16 @@ local L = ns.L
 -- bigger, as Blizzard's crits settle at 30 against its 25.
 local CRIT_OFFSET = 5
 
+-- The area outgoing types start out in. Not the presets' "outgoing": nothing goes there with Outgoing Text off, so the
+-- player may have made something else of it.
+local DEALT = "dealt"
+
 local function TypeDefaults()
 	local types = {}
 	for _, def in ipairs(ns.TYPES) do
 		types[def.key] = {
 			enabled = def.defaultEnabled,
-			area = "main",
+			area = def.group == "outgoing" and DEALT or "main",
 			color = false,
 			template = false,
 			sound = false,
@@ -65,7 +70,9 @@ ns.PROFILE_DEFAULTS = {
 	noBrackets = false,
 	alignIcons = false,
 	iconZoom = 16,
-	cooldowns = { source = "cdm", minLength = 3 },
+	secondAmounts = false,
+	outgoingFont = "friz",
+	cooldowns = { cdmOnly = true, minLength = 3, ignore = {} },
 	types = TypeDefaults(),
 	triggers = { builtin = TriggerDefaults(), custom = {} },
 }
@@ -83,7 +90,7 @@ local function Area(fields)
 		stickyStyle = "blizzard", stickyBehavior = false,
 		align = "center",
 		duration = 1.9, stickyDuration = 1.9,
-		stagger = true,
+		stagger = false, -- unlike Blizzard's: lines jumping sideways at random look like a fault
 		overflow = "shift",
 		fontSize = 25,
 		icons = "left",
@@ -104,9 +111,7 @@ local function Exclaim(name, fallback)
 	return ns.TemplateFromGlobal(name, nil, fallback) .. "!"
 end
 
-local function Color(r, g, b)
-	return { r = r, g = g, b = b }
-end
+local Color = ns.RGB
 
 -- MSBT's colours (msbt.md 2.4).
 local RED, BLUE, YELLOW, PURPLE, GREEN, WHITE = Color(1, 0, 0), Color(0, 0, 1), Color(1, 1, 0), Color(0.5, 0, 0.5),
@@ -147,11 +152,32 @@ local function MSBTTypes()
 	-- MSBT has no shield gained event: Blizzard's message, with the heals.
 	Set("ABSORB_ADDED", "incoming", GREEN, false)
 
+	-- MSBT colours damage dealt by its school, as CTX does without a colour set, and names the spell, which CTX can't.
+	for _, key in ipairs(ns.GROUP.outgoing.types) do Set(key, "outgoing", false, false) end
+	Set("OUTGOING_MISS", "outgoing", WHITE, "%m!")
+	Set("OUTGOING_SPELL_MISS", "outgoing", WHITE, "%m!")
+	Set("OUTGOING_DAMAGE_SHIELD", "outgoing", false, false, { enabled = true })
+	Set("OUTGOING_HEAL", "outgoing", GREEN, false, { enabled = true })
+	Set("OUTGOING_HEAL_CRIT", "outgoing", GREEN, false, { enabled = true, sizeOffset = 4 })
+	Set("OUTGOING_PERIODIC_HEAL", "outgoing", GREEN, false, { enabled = true })
+	-- What it was about isn't there to name, as MSBT does.
+	local function Words(key, area, color, extra)
+		Set(key, area, color, ns.TYPE[key].template .. "!", extra)
+	end
+	Words("OUTGOING_INTERRUPT", "outgoing", YELLOW, { enabled = true })
+	Words("OUTGOING_DISPEL", "outgoing", Color(1, 1, 0.5), { enabled = true })
+	Words("OUTGOING_KILLING_BLOW", "notification", Color(0.333, 0.333, 1), { sticky = "always" })
+	Words("OUTGOING_EXTRA_ATTACK", "notification", YELLOW, { enabled = true, sticky = "always" })
+	Words("INTERRUPTED", "incoming", YELLOW, { enabled = true })
+	Set("MONSTER_EMOTE", "static", Color(1, 0.5, 0), false, { enabled = true })
+
 	Set("ENERGIZE", "notification", YELLOW, "+%a %p")
 	Set("SPELL_AURA_START", "notification", Color(0.698, 0.698, 0), "[%s]")
 	Set("SPELL_AURA_START_HARMFUL", "notification", Color(0, 0.5, 0.5), "[%s]")
 	Set("SPELL_AURA_END", "notification", Color(0.918, 0.918, 0), "-[%s]")
 	Set("SPELL_AURA_END_HARMFUL", "notification", Color(0, 0.835, 0.835), "-[%s]")
+	Set("WEAPON_BUFF", "notification", Color(0.698, 0.698, 0.698), "[%s]", { enabled = true })
+	Set("WEAPON_BUFF_END", "notification", Color(0.831, 0.831, 0.831), "-[%s]", { enabled = true })
 
 	-- Spell Alerts look like MSBT's triggers, which they stand in for.
 	Set("SPELL_ACTIVE", "notification", YELLOW, "%s!")
@@ -223,6 +249,8 @@ local function LaryIslandTypes()
 			Change(def.key, { sizeOffset = 4 })
 		end
 	end
+	Change("OUTGOING_KILLING_BLOW", { sizeOffset = 0 })
+	Change("OUTGOING_EXTRA_ATTACK", { sizeOffset = 2 })
 	-- No "!", and Blizzard's message wherever the text is then the same as it.
 	for key, entry in pairs(types) do
 		if type(entry.template) == "string" then
@@ -248,12 +276,13 @@ end
 
 -- One area where Blizzard's text is (Area explains its place).
 ns.DEFAULT_AREAS = { main = Area({ name = L.AREA_NAME_MAIN }) }
+-- To the right of it, clear of its box.
+local OUTGOING_AREA = Area({ name = L.AREA_NAME_OUTGOING, default = { point = "CENTER", x = 350, y = 0 } })
 
 ns.PRESETS = {
 	{
 		key = "msbt", label = L.PRESET_MSBT, description = L.PRESET_MSBT_DESC,
-		-- MSBT's four areas (MSBTProfiles.lua:119-158, msbt.md 2.2 and 3). Outgoing has nothing to show yet (design
-		-- document 4.3), but is there for players to send types to.
+		-- MSBT's four areas (MSBTProfiles.lua:119-158, msbt.md 2.2 and 3).
 		areas = {
 			incoming = Area({
 				name = L.AREA_NAME_INCOMING, width = 40, height = 260,
@@ -291,39 +320,40 @@ ns.PRESETS = {
 	{
 		key = "laryisland", label = L.PRESET_LARYISLAND, description = L.PRESET_LARYISLAND_DESC,
 		-- LaryIsland's MSBT profile: Incoming and Outgoing straight up either side of the character, Notification
-		-- below them and Static high above, Pow without Jiggle, no stagger, text size 22, animation speed 80 %. Incoming
+		-- below them and Static high above, Pow without Jiggle, text size 22, animation speed 80 %. Incoming
 		-- and Outgoing stack new lines behind; Notification pushes along.
 		areas = {
 			incoming = Area({
 				name = L.AREA_NAME_INCOMING, width = 40, height = 180,
 				style = "blizzard", direction = "up", align = "right", duration = StraightDuration(180),
 				stickyStyle = "pow", stickyBehavior = "normal", stickyDuration = POW_DURATION * LARYISLAND_SLOW,
-				fontSize = 22, icons = "right", stagger = false, overflow = "stack", default = FromMSBT(-240, -110, 40, 180),
+				fontSize = 22, icons = "right", overflow = "stack", default = FromMSBT(-240, -110, 40, 180),
 			}),
 			outgoing = Area({
 				name = L.AREA_NAME_OUTGOING, width = 40, height = 180,
 				style = "blizzard", direction = "up", align = "left", duration = StraightDuration(180),
 				stickyStyle = "pow", stickyBehavior = "normal", stickyDuration = POW_DURATION * LARYISLAND_SLOW,
-				fontSize = 22, stagger = false, overflow = "stack", default = FromMSBT(200, -110, 40, 180),
+				fontSize = 22, overflow = "stack", default = FromMSBT(200, -110, 40, 180),
 			}),
 			notification = Area({
 				name = L.AREA_NAME_NOTIFICATION, width = 350, height = 150,
 				style = "blizzard", direction = "up", align = "center", duration = StraightDuration(150),
 				stickyStyle = "pow", stickyBehavior = "normal", stickyDuration = POW_DURATION * LARYISLAND_SLOW,
-				fontSize = 22, stagger = false, overflow = "push", default = FromMSBT(-175, -150, 350, 150),
+				fontSize = 22, overflow = "push", default = FromMSBT(-175, -150, 350, 150),
 			}),
 			static = Area({
 				name = L.AREA_NAME_STATIC, width = 40, height = 125,
 				style = "static", direction = "up", align = "center", duration = 3.15 * LARYISLAND_SLOW,
 				stickyStyle = "pow", stickyBehavior = "normal", stickyDuration = POW_DURATION * LARYISLAND_SLOW,
-				fontSize = 22, stagger = false, default = FromMSBT(-20, 350, 40, 125),
+				fontSize = 22, default = FromMSBT(-20, 350, 40, 125),
 			}),
 		},
 		types = LaryIslandTypes(),
 		gameSwitches = true,
 		-- Cabin when another addon shares it.
-		general = { font = "Cabin", outline = "", shadow = true, numbers = "full" },
-		-- Cooldowns of 21 s or more (MSBT's threshold), when they come from the spellbook.
+		general = { font = "Cabin", outline = "", shadow = true, numbers = "full", secondAmounts = true,
+			outgoingFont = "cabin" },
+		-- Cooldowns of 21 s or more (MSBT's threshold).
 		cooldowns = { minLength = 21 },
 	},
 }
@@ -334,53 +364,54 @@ end
 
 -- Applying -----------------------------------------------------------------------------------------------------------
 
-local function Copy(value)
-	if type(value) ~= "table" then return value end
-	local copy = {}
-	for key, inner in pairs(value) do copy[key] = Copy(inner) end
-	return copy
-end
+local Copy = ns.Copy
 
--- Shared fonts and sounds the preset names are only used when they're there now; otherwise the game's font, no sound.
-local function Usable(kind, value)
-	if ns.Media and ns.Media.Has then
-		return ns.Media.Has(kind, value) and value or false
+function ns.AddOutgoingArea(profile)
+	if not ns.OutgoingOn() then return nil end
+	local areas, added = profile.areas, nil
+	for _, key in ipairs(ns.GROUP.outgoing.types) do
+		local settings = profile.types[key]
+		if not areas[settings.area] then
+			areas[DEALT] = areas[DEALT] or Copy(OUTGOING_AREA)
+			settings.area, added = DEALT, DEALT
+		end
 	end
-	return false
+	return added
 end
 
 -- Replaces the profile's areas with the preset's, or the defaults without one (Core does that for a profile with none).
 function ns.ApplyPresetAreas(profile, key)
 	local preset = key and ns.PRESET[key]
 	profile.areas = Copy(preset and preset.areas or ns.DEFAULT_AREAS)
+	if not preset then ns.AddOutgoingArea(profile) end
 end
 
--- The preset in the current profile: its areas, its event types (every type back to its default first, then the
--- preset's own settings), its text style (font, outline, shadow, numbers) and any cooldown settings it has. Profiles,
--- triggers and the other options are left as they are. Callers ask the player first.
 -- The text style a preset sets (its `general`), back to the defaults first.
-local STYLE_FIELDS = { "font", "outline", "shadow", "numbers" }
+local STYLE_FIELDS = { "font", "outline", "shadow", "numbers", "secondAmounts", "outgoingFont" }
 
+-- The preset in the current profile: its areas, its event types (every type back to its default first, then the
+-- preset's own settings), its text style (STYLE_FIELDS) and any cooldown settings it has. Profiles, triggers and the
+-- other options are left as they are. Callers ask the player first.
 function ns.ApplyPreset(key)
 	local preset = ns.PRESET[key]
 	local profile = ns.profile
 	if not (preset and profile) then return end
 	ns.ApplyPresetAreas(profile, key)
-	for _, settings in pairs(profile.types or {}) do
-		for field in pairs(settings) do settings[field] = nil end
+	for typeKey, defaults in pairs(ns.PROFILE_DEFAULTS.types) do
+		for field, value in pairs(defaults) do profile.types[typeKey][field] = Copy(value) end
 	end
 	for typeKey, fields in pairs(preset.types) do
 		local settings = profile.types[typeKey]
 		if settings then
 			for field, value in pairs(fields) do
-				if field == "sound" then value = Usable("sound", value) end
+				if field == "sound" then value = ns.Media.Usable("sound", value) end
 				settings[field] = Copy(value)
 			end
 		end
 	end
 	for _, field in ipairs(STYLE_FIELDS) do profile[field] = Copy(ns.PROFILE_DEFAULTS[field]) end
 	for field, value in pairs(preset.general) do
-		if field == "font" then value = Usable("font", value) end
+		if field == "font" then value = ns.Media.Usable("font", value) end
 		profile[field] = Copy(value)
 	end
 	if preset.cooldowns then

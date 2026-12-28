@@ -21,9 +21,11 @@ local WEIGHT = {
 	DAMAGE = 20, SPELL_DAMAGE = 10, HEAL = 12, PERIODIC_HEAL = 8,
 	DAMAGE_CRIT = 4, SPELL_DAMAGE_CRIT = 3, HEAL_CRIT = 3, PERIODIC_HEAL_CRIT = 2,
 	ABSORB_ADDED = 2, ENERGIZE = 4, COOLDOWN = 2,
+	OUTGOING_DAMAGE = 14, OUTGOING_SPELL_DAMAGE = 10, OUTGOING_PERIODIC_DAMAGE = 6,
+	OUTGOING_DAMAGE_CRIT = 4, OUTGOING_SPELL_DAMAGE_CRIT = 3, OUTGOING_HEAL = 10, OUTGOING_PERIODIC_HEAL = 6,
 }
 local GROUP_WEIGHT = {
-	incomingMelee = 1.5, incomingSpells = 1, healing = 1, power = 1, auras = 1.5, notifications = 0.5, ctx = 0.5,
+	incomingMelee = 1.5, incomingSpells = 1, healing = 1, outgoing = 1.5, auras = 1.5, notifications = 0.5, ctx = 0.5,
 }
 
 local on = false
@@ -33,29 +35,12 @@ function TestMode.IsOn()
 	return on
 end
 
--- Whether the game's own combat text switches would let the type show (CTX's own types have none).
-local function GameAllows(def)
-	if def.gameSetting then return ns.GameSetting(def.gameSetting) end
-	if def.gameSettings then
-		for _, cvar in ipairs(def.gameSettings) do
-			if ns.GameSetting(cvar) then return true end
-		end
-		return false
-	end
-	return true
-end
-
-local function TypeSettings(key)
-	if ns.Router and ns.Router.TypeSettings then return ns.Router.TypeSettings(key) end
-	return ns.profile and ns.profile.types and ns.profile.types[key]
-end
-
--- One type, picked by weight from those that are on now (read each time, so changes show straight away).
+-- One type, picked by weight from those that are on and can show now (read each time, so changes show straight away).
 local function PickType()
 	local total, choices = 0, {}
-	for _, def in ipairs(ns.TYPES or {}) do
-		local settings = TypeSettings(def.key)
-		if not def.internal and settings and settings.enabled and GameAllows(def) then
+	for _, def in ipairs(ns.TYPES) do
+		local settings = ns.Router.TypeSettings(def.key)
+		if settings and settings.enabled and ns.CanShow(def) then
 			local weight = WEIGHT[def.key] or GROUP_WEIGHT[def.group] or 1
 			total = total + weight
 			choices[#choices + 1] = { key = def.key, upTo = total }
@@ -72,8 +57,9 @@ end
 -- Why test mode can't run now, or nil when it can.
 local function Problem()
 	if not (ns.profile and ns.profile.enabled) then return L.TEST_DISABLED end
-	-- Areas run Blizzard's own combat text code, which the game only loads once its setting is on.
-	if not (ns.Areas and ns.Areas.Ready and ns.Areas.Ready() and ns.Router and ns.Router.Sample) then
+	-- Areas run Blizzard's own combat text code, which needs its setting on: loaded, and still on now (turning it
+	-- off in the game's options leaves the code loaded but showing nothing).
+	if not ns.Router.Active() then
 		return L.TEST_NOT_READY:format(SHOW_COMBAT_TEXT_TEXT or L.TEST_GAME_SETTING)
 	end
 	return nil
@@ -91,7 +77,7 @@ local function Next(run)
 		end
 		-- Now and then one of the player's triggers, as it would fire; otherwise a type's sample, with its sound.
 		local fired = false
-		if math.random() < TRIGGER_CHANCE and ns.Triggers and ns.Triggers.Sample then
+		if math.random() < TRIGGER_CHANCE then
 			ns.SafeCall("TestMode trigger", function() fired = ns.Triggers.Sample() end)
 		end
 		if not fired then
